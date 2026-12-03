@@ -12,6 +12,7 @@ import {
   Loader2,
   Lock,
   LockOpen,
+  Mail,
   Pencil,
   ShieldCheck,
   Trash2,
@@ -120,6 +121,7 @@ function AdminPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [accountRole, setAccountRole] = useState<StaffRole>("teacher");
+  const [authMethod, setAuthMethod] = useState<"google" | "password">("google");
   const [busy, setBusy] = useState(false);
 
   const [toggling, setToggling] = useState(false);
@@ -186,9 +188,47 @@ function AdminPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!name.trim()) {
+      toast.error("أدخل الاسم للترحيب");
+      return;
+    }
+
+    if (authMethod === "google") {
+      const cleanEmail = normalizeEmail(email);
+      if (!isValidStaffEmail(cleanEmail)) {
+        toast.error("أدخل بريد Google الإلكتروني بشكل صحيح");
+        return;
+      }
+
+      setBusy(true);
+      try {
+        await createStaffAccountApi({
+          name,
+          email: cleanEmail,
+          role: accountRole,
+        });
+        toast.success(
+          accountRole === "admin"
+            ? "تمت إضافة حساب المدير بحساب Google"
+            : "تمت إضافة حساب المعلم بحساب Google",
+        );
+        setName("");
+        setEmail("");
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ["staff-accounts"] }),
+          qc.invalidateQueries({ queryKey: ["platform-overview"] }),
+        ]);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "تعذّر إنشاء الحساب");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     const cleanUsername = username.trim();
-    if (!name.trim() || !cleanUsername || !password.trim()) {
-      toast.error("أدخل الاسم واسم المستخدم وكلمة المرور للحساب");
+    if (!cleanUsername || !password.trim()) {
+      toast.error("أدخل اسم المستخدم وكلمة المرور للحساب");
       return;
     }
 
@@ -562,6 +602,34 @@ function AdminPage() {
                 مدير
               </button>
             </div>
+            <div className="mt-2 grid grid-cols-2 gap-2 rounded-2xl bg-background/40 p-1">
+              <button
+                type="button"
+                onClick={() => setAuthMethod("google")}
+                className={cn(
+                  "flex cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium transition-colors sm:text-sm",
+                  authMethod === "google"
+                    ? "border border-primary/40 bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Mail className="size-4" />
+                حساب Google (Gmail)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthMethod("password")}
+                className={cn(
+                  "flex cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium transition-colors sm:text-sm",
+                  authMethod === "password"
+                    ? "border border-primary/40 bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <KeyRound className="size-4" />
+                اسم مستخدم وكلمة مرور
+              </button>
+            </div>
             <form onSubmit={submit} className="mt-4 grid gap-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="staff-name" className="text-muted-foreground">
@@ -576,50 +644,74 @@ function AdminPage() {
                   required
                 />
               </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="staff-username" className="text-muted-foreground">
-                  اسم المستخدم (للدخول)
-                </Label>
-                <Input
-                  id="staff-username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder={accountRole === "admin" ? "admin2" : "khaled"}
-                  dir="ltr"
-                  autoComplete="off"
-                  className="h-12 rounded-xl bg-background/40"
-                  required
-                />
-                <span className="text-[11px] text-muted-foreground">
-                  حروف إنجليزية أو أرقام أو (. _ -) بدون مسافات
-                </span>
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="staff-password" className="text-muted-foreground">
-                  كلمة المرور (6 أحرف على الأقل)
-                </Label>
-                <div className="relative" dir="ltr">
+              {authMethod === "google" ? (
+                <div className="grid gap-1.5">
+                  <Label htmlFor="staff-email" className="text-muted-foreground">
+                    بريد Google (Gmail)
+                  </Label>
                   <Input
-                    id="staff-password"
-                    type={showPassword ? "text" : "password"}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••"
-                    autoComplete="new-password"
-                    minLength={STAFF_LIMITS.PASSWORD_MIN}
-                    className="h-12 rounded-xl bg-background/40 pe-11"
+                    id="staff-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="teacher@gmail.com"
+                    dir="ltr"
+                    autoComplete="off"
+                    className="h-12 rounded-xl bg-background/40"
                     required
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
-                    className="absolute inset-y-0 end-0 grid w-11 place-items-center text-muted-foreground hover:text-foreground"
-                  >
-                    {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                  </button>
+                  <span className="text-[11px] text-muted-foreground">
+                    يدخل المعلم أو المدير مباشرة بزر Google بنفس هذا البريد ويتم تفعيل حسابه تلقائياً
+                  </span>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="staff-username" className="text-muted-foreground">
+                      اسم المستخدم (للدخول)
+                    </Label>
+                    <Input
+                      id="staff-username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder={accountRole === "admin" ? "admin2" : "khaled"}
+                      dir="ltr"
+                      autoComplete="off"
+                      className="h-12 rounded-xl bg-background/40"
+                      required
+                    />
+                    <span className="text-[11px] text-muted-foreground">
+                      حروف إنجليزية أو أرقام أو (. _ -) بدون مسافات
+                    </span>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="staff-password" className="text-muted-foreground">
+                      كلمة المرور (6 أحرف على الأقل)
+                    </Label>
+                    <div className="relative" dir="ltr">
+                      <Input
+                        id="staff-password"
+                        type={showPassword ? "text" : "password"}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••"
+                        autoComplete="new-password"
+                        minLength={STAFF_LIMITS.PASSWORD_MIN}
+                        className="h-12 rounded-xl bg-background/40 pe-11"
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                        className="absolute inset-y-0 end-0 grid w-11 place-items-center text-muted-foreground hover:text-foreground"
+                      >
+                        {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
               <Button type="submit" variant="gold" size="xl" disabled={busy}>
                 {busy ? (
                   <Loader2 className="size-5 animate-spin" />

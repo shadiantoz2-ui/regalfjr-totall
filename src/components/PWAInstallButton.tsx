@@ -64,12 +64,21 @@ export function PWAInstallButton({
       <Dialog open={guideOpen} onOpenChange={setGuideOpen}>
         <DialogContent dir="rtl" className="rounded-[2rem] border-border surface sm:max-w-md">
           <DialogHeader className="pe-8 text-right sm:text-right">
-            <DialogTitle className="font-display flex items-center gap-2 text-2xl text-gradient-gold">
-              <Smartphone className="size-5 text-primary" /> تثبيت تطبيق رجال الفجر
-            </DialogTitle>
-            <DialogDescription>
-              يمكنك تثبيت الموقع على جهازك للوصول السريع مثل التطبيقات الأصلية
-            </DialogDescription>
+            <div className="flex items-center gap-3">
+              <img
+                src="/pwa-192x192.png?pwa=2"
+                alt="أيقونة تطبيق رجال الفجر"
+                className="size-12 shrink-0 rounded-2xl border border-primary/35 object-cover shadow-sm"
+              />
+              <div className="space-y-1">
+                <DialogTitle className="font-display flex items-center gap-2 text-2xl text-gradient-gold">
+                  <Smartphone className="size-5 text-primary" /> تثبيت تطبيق رجال الفجر
+                </DialogTitle>
+                <DialogDescription>
+                  يمكنك تثبيت الموقع على جهازك للوصول السريع مثل التطبيقات الأصلية
+                </DialogDescription>
+              </div>
+            </div>
           </DialogHeader>
 
           {isIOS ? (

@@ -264,9 +264,22 @@ export async function listPublicMosquesFirestore(): Promise<PublicMosqueSummary[
     const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
     if (msg.includes("offline") || msg.includes("unavailable")) {
       const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents/mosques?pageSize=300`;
-      const payload = await fetchPublicRestJson<{ documents?: FirestoreRestDocument[] }>(url);
-      return (payload?.documents ?? [])
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents:runQuery`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "mosques" }],
+            limit: 300,
+          },
+        }),
+      });
+      if (!res.ok) throw new Error(`Public REST query failed: ${res.status}`);
+      const rows = (await res.json()) as Array<{ document?: FirestoreRestDocument }>;
+      return rows
+        .map((row) => row.document)
+        .filter((d): d is FirestoreRestDocument => Boolean(d))
         .map(parsePublicMosqueSummaryFromRest)
         .sort((a, b) => a.name.localeCompare(b.name, "ar"));
     }

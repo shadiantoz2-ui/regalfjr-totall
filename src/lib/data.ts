@@ -4,7 +4,9 @@ import {
   fetchFirebaseAuthState,
   getFirebaseIdToken,
   registerInitialAdmin,
+  registerInitialAdminWithGoogle,
   signInStaffWithCredentials,
+  signInStaffWithGoogle,
   signOutFirebase,
 } from "./firebase/auth";
 import {
@@ -101,6 +103,26 @@ export async function setupPrimaryAdminAccount(input: {
   const idToken = (await getFirebaseIdToken()) ?? null;
   setSessionBearerToken(idToken);
   setActiveMosqueId(null);
+  return user;
+}
+
+export async function setupPrimaryAdminWithGoogle(): Promise<StaffSessionUser> {
+  const user = await registerInitialAdminWithGoogle();
+  const idToken = (await getFirebaseIdToken()) ?? null;
+  setSessionBearerToken(idToken);
+  setActiveMosqueId(null);
+  return user;
+}
+
+export async function loginWithGoogle(input?: { mosqueId?: string }): Promise<StaffSessionUser> {
+  const user = await signInStaffWithGoogle(input?.mosqueId);
+  const idToken = (await getFirebaseIdToken()) ?? null;
+  setSessionBearerToken(idToken);
+  if (!user.isPrimaryAdmin && user.mosqueId) {
+    setActiveMosqueId(user.mosqueId);
+  } else if (user.isPrimaryAdmin && input?.mosqueId) {
+    setActiveMosqueId(input.mosqueId);
+  }
   return user;
 }
 

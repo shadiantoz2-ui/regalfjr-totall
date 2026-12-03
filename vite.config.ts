@@ -31,7 +31,7 @@ export default defineConfig({
     },
   },
   nitro: {
-    preset: "netlify",
+    preset: "node-server",
   },
   vite: {
     server: {

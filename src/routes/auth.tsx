@@ -20,8 +20,10 @@ import { Label } from "@/components/ui/label";
 import {
   fetchAuthState,
   getPublicMosqueMeta,
+  loginWithGoogle,
   loginWithPassword,
   setupPrimaryAdminAccount,
+  setupPrimaryAdminWithGoogle,
 } from "@/lib/data";
 import { validateStaffAccountInput } from "@/lib/firebase/domain";
 import { getActiveMosqueId, setActiveMosqueId } from "@/lib/mosque-context";
@@ -208,6 +210,32 @@ function AuthPage() {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setError("");
+    setBusy(true);
+    try {
+      if (isSetupMode) {
+        const user = await setupPrimaryAdminWithGoogle();
+        qc.removeQueries({ queryKey: ["staff-session"] });
+        qc.setQueryData(["staff-session"], toSessionContext(user));
+        toast.success(`تم إعداد حساب المدير الأساسي عبر Google، أهلاً بك يا ${user.name}`);
+        navigate({ to: "/overview", replace: true });
+      } else {
+        const user = await loginWithGoogle(mosqueId ? { mosqueId } : undefined);
+        qc.removeQueries({ queryKey: ["staff-session"] });
+        qc.setQueryData(["staff-session"], toSessionContext(user));
+        toast.success(`أهلاً وسهلاً بالأستاذ ${user.name}`);
+        navigateAfterAuth(user);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message ? err.message : "تعذّر تسجيل الدخول بحساب Google",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const isSetupMode = needsSetup === true;
   const targetMosque = targetMosqueQuery.data;
   const anyBusy = busy;
@@ -270,6 +298,47 @@ function AuthPage() {
                 {error}
               </p>
             )}
+
+            <Button
+              type="button"
+              variant="gold"
+              size="xl"
+              className="w-full"
+              disabled={anyBusy}
+              onClick={() => void handleGoogleSignIn()}
+            >
+              {busy ? (
+                <Loader2 className="size-5 animate-spin" />
+              ) : (
+                <svg className="size-5" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M21.8 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.5c-.2 1.3-1 2.4-2.1 3.1v2.6h3.4c2-1.8 3-4.6 3-7.6z"
+                  />
+                  <path
+                    fill="currentColor"
+                    d="M12 22c2.8 0 5.1-.9 6.8-2.5l-3.4-2.6c-.9.6-2.1 1-3.4 1-2.6 0-4.9-1.8-5.7-4.2H2.8v2.7C4.5 19.7 8 22 12 22z"
+                  />
+                  <path
+                    fill="currentColor"
+                    d="M6.3 13.7c-.2-.6-.3-1.2-.3-1.7s.1-1.1.3-1.7V7.6H2.8C2.1 9 1.7 10.5 1.7 12s.4 3 1.1 4.4l3.5-2.7z"
+                  />
+                  <path
+                    fill="currentColor"
+                    d="M12 6.1c1.5 0 2.9.5 3.9 1.5l2.9-2.9C17.1 3.1 14.8 2 12 2 8 2 4.5 4.3 2.8 7.6l3.5 2.7C7.1 7.9 9.4 6.1 12 6.1z"
+                  />
+                </svg>
+              )}
+              {isSetupMode ? "إعداد حساب المدير عبر Google" : "دخول سريع بحساب Google"}
+            </Button>
+
+            <div className="relative flex items-center py-1">
+              <div className="flex-1 border-t border-border/70" />
+              <span className="px-3 text-[11px] text-muted-foreground">
+                أو باستخدام اسم المستخدم وكلمة المرور
+              </span>
+              <div className="flex-1 border-t border-border/70" />
+            </div>
 
             {isSetupMode ? (
               <form onSubmit={handleBootstrapSubmit} className="grid gap-3">
