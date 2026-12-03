@@ -69,16 +69,23 @@ test("scopes mosque staff, students, attendance, and teacher entry strictly by m
   assert.ok(rules.includes("function isMosqueTeacher(mosqueId)"));
   assert.ok(rules.includes("function isMosqueStaff(mosqueId)"));
   assert.ok(rules.includes("function isTeacherEntryOpen(mosqueId)"));
+  assert.ok(rules.includes("function studentExistsAfter(mosqueId, studentId)"));
   assert.ok(
     rules.includes(
-      "exists(/databases/$(database)/documents/mosques/$(mosqueId)/students/$(incoming().student_id))",
+      "existsAfter(/databases/$(database)/documents/mosques/$(mosqueId)/students/$(studentId))",
     ),
   );
+  assert.ok(rules.includes("studentExistsAfter(mosqueId, incoming().student_id)"));
   assert.ok(
     rules.includes("attendanceId == (incoming().attended_on + '_' + incoming().student_id)"),
   );
   assert.ok(
     rules.includes("isMosqueTeacher(mosqueId) && existing().recorded_by_uid == request.auth.uid"),
+  );
+  assert.ok(
+    rules.includes(
+      "isMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId) && existing().recorded_by_uid == request.auth.uid",
+    ),
   );
   assert.ok(rules.includes("allow update: if false;"));
 });

@@ -59,7 +59,8 @@ function getSpeechRecognitionCtor(): BrowserSpeechCtor | null {
 
 export type ConfirmResult = "recorded" | "duplicate";
 export type RegisterResult =
-  { status: "created"; student: Student } | { status: "duplicate"; student: Student | null };
+  | { status: "created"; student: Student; attendanceRecorded?: boolean }
+  | { status: "duplicate"; student: Student | null };
 
 type Phase =
   | { kind: "idle" }
@@ -140,11 +141,8 @@ export function VoiceNamePicker({
 
   useEffect(() => {
     if (!autoReset) return undefined;
-    if (phase.kind === "done" || phase.kind === "duplicate") {
-      const t = window.setTimeout(
-        () => setPhase({ kind: "idle" }),
-        phase.kind === "done" ? 500 : 3000,
-      );
+    if (phase.kind === "duplicate") {
+      const t = window.setTimeout(() => setPhase({ kind: "idle" }), 3000);
       return () => window.clearTimeout(t);
     }
     return undefined;
@@ -271,11 +269,12 @@ export function VoiceNamePicker({
 
       for (let i = 0; i < event.results.length; i++) {
         const item = event.results[i];
-        const primary = collapseRepeatedPhrases(item?.[0]?.transcript ?? "");
+        if (!item) continue;
+        const primary = collapseRepeatedPhrases(item[0]?.transcript ?? "");
         if (!primary) continue;
 
         const priorPrefix = mergeSpeechSegments(finalSegments);
-        if (item?.isFinal) {
+        if (item.isFinal) {
           finalSegments.push(primary);
         } else {
           interimTail = primary;
@@ -508,13 +507,16 @@ export function VoiceNamePicker({
     setPhase({ kind: "saving", name });
     try {
       const res = await onRegister(name);
+      inFlightSaveRef.current = false;
       if (res.status === "duplicate") {
-        inFlightSaveRef.current = false;
         if (res.student) await confirm(res.student);
         else setPhase({ kind: "duplicate", name, reason: "student" });
         return;
       }
-      inFlightSaveRef.current = false;
+      if (res.attendanceRecorded) {
+        setPhase({ kind: "done", name: res.student.full_name });
+        return;
+      }
       await confirm(res.student);
     } catch {
       inFlightSaveRef.current = false;
@@ -849,14 +851,17 @@ export function VoiceNamePicker({
           <button
             type="button"
             onClick={reset}
-            aria-label="التالي"
+            aria-label={`تم — ${successText(phase.name)} — اضغط للمتابعة`}
             title="اضغط للمتابعة"
-            className="grid size-28 cursor-pointer place-items-center rounded-full bg-success text-success-foreground shadow-[0_0_60px_-10px_var(--success)] transition-transform hover:scale-105 active:scale-95"
+            className="flex cursor-pointer flex-col items-center rounded-3xl px-8 py-4 transition-transform hover:scale-[1.02] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
           >
-            <Check className="size-14" strokeWidth={3} />
+            <span className="grid size-28 place-items-center rounded-full bg-success text-success-foreground shadow-[0_0_60px_-10px_var(--success)]">
+              <Check className="size-14" strokeWidth={3} />
+            </span>
+            <span className="font-display mt-6 text-3xl text-foreground">تم ✓</span>
+            <span className="mt-2 text-lg text-muted-foreground">{successText(phase.name)}</span>
+            <span className="mt-3 text-xs font-medium text-primary">اضغط على «تم» للمتابعة</span>
           </button>
-          <p className="font-display mt-6 text-3xl text-foreground">تم ✓</p>
-          <p className="mt-2 text-lg text-muted-foreground">{successText(phase.name)}</p>
         </div>
       )}
 

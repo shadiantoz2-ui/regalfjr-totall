@@ -44,16 +44,16 @@ export function AppShell({
   hideWorkspaceSwitcher = false,
 }: {
   children: ReactNode;
-  compact?: boolean;
-  role?: Role;
-  userName?: string;
-  isPrimaryAdmin?: boolean;
-  mosqueId?: string | null;
-  mosqueName?: string | null;
-  mosqueLogoUrl?: string | null;
-  loginMosqueId?: string;
-  showBackToMosques?: boolean;
-  hideWorkspaceSwitcher?: boolean;
+  compact?: boolean | undefined;
+  role?: Role | undefined;
+  userName?: string | null | undefined;
+  isPrimaryAdmin?: boolean | undefined;
+  mosqueId?: string | null | undefined;
+  mosqueName?: string | null | undefined;
+  mosqueLogoUrl?: string | null | undefined;
+  loginMosqueId?: string | undefined;
+  showBackToMosques?: boolean | undefined;
+  hideWorkspaceSwitcher?: boolean | undefined;
 }) {
   const navigate = useNavigate();
   const qc = useQueryClient();

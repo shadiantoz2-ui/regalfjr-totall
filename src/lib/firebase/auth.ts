@@ -2,10 +2,8 @@ import { getApps, initializeApp } from "firebase/app";
 import {
   createUserWithEmailAndPassword,
   getAuth,
-  GoogleAuthProvider,
   onAuthStateChanged,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut as firebaseSignOut,
   updateProfile,
   type User,
@@ -19,9 +17,7 @@ import {
   emailDocKey,
   normalizeEmail,
   resolveStaffProfileForAccount,
-  STAFF_LIMITS,
   validateStaffAccountInput,
-  type StaffRole,
 } from "./domain";
 
 export type ResolvedStaffSession =
@@ -158,7 +154,7 @@ function mapFirebaseAuthError(err: unknown, fallback: string): string {
     return "تم تجاوز الحد المسموح لمحاولات الدخول، انتظر قليلاً ثم حاول مجدداً";
   }
   if (code === "auth/operation-not-allowed") {
-    return "الدخول باسم المستخدم وكلمة المرور غير مفعّل في Firebase؛ استخدم زر «الدخول بحساب Google» أو فعّل Email/Password من إعدادات Firebase";
+    return "الدخول باسم المستخدم وكلمة المرور غير مفعّل في Firebase؛ فعّل مزود Email/Password من إعدادات Firebase";
   }
   if (code === "auth/email-already-in-use") {
     return "هذا الاسم أو البريد مسجّل مسبقاً";
@@ -266,10 +262,10 @@ export async function signInStaffWithCredentials(
     throw new Error(mapFirebaseAuthError(err, "اسم المستخدم أو كلمة المرور غير صحيحة"));
   }
 
-  const resolved = await resolveAndSyncStaffSession(cred.user, {
-    allowGoogleBootstrap: false,
-    ...(targetMosqueId ? { targetMosqueId } : {}),
-  });
+  const resolved = await resolveAndSyncStaffSession(
+    cred.user,
+    targetMosqueId ? { targetMosqueId } : undefined,
+  );
   if (resolved.status !== "authorized") {
     await firebaseSignOut(auth).catch(() => {});
     throw new Error(resolved.message ?? "هذا الحساب غير مصرح له بالدخول");
@@ -377,9 +373,7 @@ export async function fetchFirebaseAuthState(): Promise<{
   if (!currentUser) {
     return { needsSetup, user: null };
   }
-  const resolved = await resolveAndSyncStaffSession(currentUser, {
-    allowGoogleBootstrap: false,
-  });
+  const resolved = await resolveAndSyncStaffSession(currentUser);
   if (resolved.status !== "authorized") {
     return { needsSetup, user: null };
   }

@@ -5,12 +5,13 @@ import {
   getFirebaseIdToken,
   registerInitialAdmin,
   signInStaffWithCredentials,
-  signInWithGoogleAndResolve,
   signOutFirebase,
 } from "./firebase/auth";
 import {
+  addStudentAndRecordAttendanceFirestore,
   addStudentFirestore,
   addStudentsBulkFirestore,
+  clearFirestoreSessionCache,
   createMosqueFirestore,
   createStaffAccountFirestore,
   deleteAttendanceFirestore,
@@ -123,6 +124,7 @@ export async function logoutSession(): Promise<void> {
   try {
     await signOutFirebase();
   } finally {
+    clearFirestoreSessionCache();
     setSessionBearerToken(null);
     setActiveMosqueId(null);
   }
@@ -318,6 +320,19 @@ export async function addStudent(
   return addStudentFirestore(mosqueId, rawName);
 }
 
+export async function addStudentAndRecordAttendance(
+  qc: QueryClient,
+  rawName: string,
+  date: string,
+): Promise<
+  | { status: "created"; student: Student; attendanceRecorded: true }
+  | { status: "duplicate"; existing: string; student: Student | null }
+  | { status: "invalid" }
+> {
+  const mosqueId = requireClientMosqueId();
+  return addStudentAndRecordAttendanceFirestore(qc, mosqueId, rawName, date);
+}
+
 export async function addStudentsBulk(
   names: readonly string[],
 ): Promise<{ created: Student[]; duplicates: string[] }> {
@@ -377,9 +392,16 @@ export async function recordAttendanceBulk(
   return res;
 }
 
-export async function deleteAttendance(id: string) {
+export async function deleteAttendance(id: string, qc?: QueryClient) {
   const mosqueId = requireClientMosqueId();
-  await deleteAttendanceFirestore(mosqueId, id);
+  await deleteAttendanceFirestore(mosqueId, id, qc);
+  if (qc) {
+    void qc.invalidateQueries({ queryKey: ["attendance"] });
+    void qc.invalidateQueries({ queryKey: ["my-day-recordings"] });
+    void qc.invalidateQueries({ queryKey: ["student-attendance"] });
+    void qc.invalidateQueries({ queryKey: ["public-results"] });
+    void qc.invalidateQueries({ queryKey: ["platform-overview"] });
+  }
 }
 
 export async function fetchAllAttendance(from?: string, to?: string): Promise<AttendanceRow[]> {

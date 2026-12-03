@@ -265,4 +265,39 @@ describe("VoiceNamePicker", () => {
       expect(screen.getByText("محمد أحمد العتيبي")).toBeInTheDocument();
     });
   });
+
+  it("skips redundant confirm when onRegister returns attendanceRecorded: true and keeps Done visible until clicked", async () => {
+    const onConfirm = vi.fn().mockResolvedValue("recorded");
+    const onRegister = vi.fn().mockResolvedValue({
+      status: "created",
+      attendanceRecorded: true,
+      student: { id: "55", full_name: "طارق سالم الحربي", created_at: "2026-01-01T00:00:00Z" },
+    });
+
+    render(
+      <VoiceNamePicker students={mockStudents} onConfirm={onConfirm} onRegister={onRegister} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /اكتب الاسم/ }));
+    fireEvent.change(screen.getByPlaceholderText("الاسم والكنية"), {
+      target: { value: "طارق سالم الحربي" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "بحث" }));
+    fireEvent.click(screen.getByRole("button", { name: "إضافة" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("تم ✓")).toBeInTheDocument();
+    });
+
+    expect(onRegister).toHaveBeenCalledWith("طارق سالم الحربي");
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Should NOT auto-dismiss even after several seconds
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(screen.getByText("تم ✓")).toBeInTheDocument();
+
+    // Clicking on the Done button returns to idle
+    fireEvent.click(screen.getByRole("button", { name: /تم —/ }));
+    expect(screen.getByRole("button", { name: "ابدأ التسجيل" })).toBeInTheDocument();
+  });
 });

@@ -177,18 +177,21 @@ export function validateStudentDisplayName(rawName: string): {
 export function resolveRoleForAccount(
   uid: string | null | undefined,
   email: string | null | undefined,
-  profileDoc: { uid?: unknown; role?: unknown; email?: unknown } | null,
+  profileDoc: Record<string, unknown> | null,
 ): StaffRole | null {
   if (!uid || !email || !profileDoc) return null;
   const normalized = normalizeEmail(email);
-  if (typeof profileDoc.uid === "string" && profileDoc.uid !== uid) {
+  const docUid = profileDoc["uid"];
+  const docEmail = profileDoc["email"];
+  const docRole = profileDoc["role"];
+  if (typeof docUid === "string" && docUid !== uid) {
     return null;
   }
-  if (typeof profileDoc.email === "string" && normalizeEmail(profileDoc.email) !== normalized) {
+  if (typeof docEmail === "string" && normalizeEmail(docEmail) !== normalized) {
     return null;
   }
-  if (profileDoc.role === "admin" || profileDoc.role === "teacher") {
-    return profileDoc.role;
+  if (docRole === "admin" || docRole === "teacher") {
+    return docRole;
   }
   return null;
 }
@@ -196,15 +199,7 @@ export function resolveRoleForAccount(
 export function resolveStaffProfileForAccount(
   uid: string | null | undefined,
   email: string | null | undefined,
-  profileDoc: {
-    uid?: unknown;
-    role?: unknown;
-    email?: unknown;
-    isPrimaryAdmin?: unknown;
-    mosqueId?: unknown;
-    name?: unknown;
-    username?: unknown;
-  } | null,
+  profileDoc: Record<string, unknown> | null,
 ): {
   role: StaffRole;
   isPrimaryAdmin: boolean;
@@ -214,22 +209,23 @@ export function resolveStaffProfileForAccount(
 } | null {
   const role = resolveRoleForAccount(uid, email, profileDoc);
   if (!role || !profileDoc || !email) return null;
-  const isPrimaryAdmin = role === "admin" && profileDoc.isPrimaryAdmin === true;
+  const isPrimaryAdmin = role === "admin" && profileDoc["isPrimaryAdmin"] === true;
+  const rawMosqueId = profileDoc["mosqueId"];
   const mosqueId =
-    typeof profileDoc.mosqueId === "string" && profileDoc.mosqueId.trim()
-      ? profileDoc.mosqueId.trim()
-      : null;
+    typeof rawMosqueId === "string" && rawMosqueId.trim() ? rawMosqueId.trim() : null;
   if (!isPrimaryAdmin && !mosqueId) {
     return null;
   }
   const normalized = normalizeEmail(email);
+  const rawName = profileDoc["name"];
+  const rawUsername = profileDoc["username"];
   const name =
-    typeof profileDoc.name === "string" && profileDoc.name.trim()
-      ? profileDoc.name.trim().slice(0, STAFF_LIMITS.NAME_MAX)
+    typeof rawName === "string" && rawName.trim()
+      ? rawName.trim().slice(0, STAFF_LIMITS.NAME_MAX)
       : emailToLogin(normalized);
   const username =
-    typeof profileDoc.username === "string" && profileDoc.username.trim()
-      ? profileDoc.username.trim().slice(0, 64)
+    typeof rawUsername === "string" && rawUsername.trim()
+      ? rawUsername.trim().slice(0, 64)
       : emailToLogin(normalized);
   return {
     role,

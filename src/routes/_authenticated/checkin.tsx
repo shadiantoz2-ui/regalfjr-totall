@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Download, Loader2, Lock, Sunrise } from "lucide-react";
+import { Download, Loader2, Lock, Sunrise, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { NoMosqueSelectedCard } from "@/components/NoMosqueSelectedCard";
@@ -10,8 +10,9 @@ import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api-client";
 import { formatDateLong, localDateKey } from "@/lib/arabic";
 import {
-  addStudent,
+  addStudentAndRecordAttendance,
   dayAttendanceQuery,
+  deleteAttendance,
   myDayRecordingsQuery,
   recordAttendance,
   studentsQuery,
@@ -138,8 +139,13 @@ function CheckIn() {
               }}
               onRegister={async (name) => {
                 try {
-                  const res = await addStudent(name);
+                  const date = localDateKey();
+                  const res = await addStudentAndRecordAttendance(qc, name, date);
                   void qc.invalidateQueries({ queryKey: ["students"] });
+                  void qc.invalidateQueries({ queryKey: ["attendance"] });
+                  void qc.invalidateQueries({ queryKey: ["my-day-recordings"] });
+                  void qc.invalidateQueries({ queryKey: ["public-results"] });
+                  void qc.invalidateQueries({ queryKey: ["platform-overview"] });
                   if (res.status === "invalid") throw new Error("invalid");
                   return res;
                 } catch (err) {
@@ -156,16 +162,50 @@ function CheckIn() {
 
           {role === "admin" && <TodayList date={today} mosqueId={activeMosqueId} />}
 
-          {role === "teacher" && <TeacherTodayList date={today} mosqueId={activeMosqueId} />}
+          {role === "teacher" && (
+            <TeacherTodayList
+              date={today}
+              mosqueId={activeMosqueId}
+              entryBlocked={teacherEntryBlocked}
+            />
+          )}
         </>
       )}
     </AppShell>
   );
 }
 
-function TeacherTodayList({ date, mosqueId }: { date: string; mosqueId: string }) {
+function TeacherTodayList({
+  date,
+  mosqueId,
+  entryBlocked,
+}: {
+  date: string;
+  mosqueId: string;
+  entryBlocked: boolean;
+}) {
   const { data = [], isLoading } = useQuery(myDayRecordingsQuery(date, mosqueId));
+  const qc = useQueryClient();
   const [downloading, setDownloading] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const handleDeleteRow = async (id: string, studentName: string) => {
+    if (deletingId) return;
+    setDeletingId(id);
+    try {
+      await deleteAttendance(id, qc);
+      toast.success(`تم حذف حضور ${studentName}`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        void qc.invalidateQueries({ queryKey: ["teacher-entry"] });
+        toast.error(err.message);
+      } else {
+        toast.error("تعذّر حذف الحضور، حاول مرة أخرى");
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const downloadMine = async () => {
     if (!data.length) return;
@@ -236,13 +276,31 @@ function TeacherTodayList({ date, mosqueId }: { date: string; mosqueId: string }
               <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-bold text-primary tabular-nums">
                 {data.length - i}
               </span>
-              <span className="truncate">{r.studentName}</span>
-              <span className="ms-auto text-xs text-muted-foreground tabular-nums" dir="ltr">
+              <span className="min-w-0 flex-1 truncate">{r.studentName}</span>
+              <span className="text-xs text-muted-foreground tabular-nums" dir="ltr">
                 {new Date(r.recordedAt).toLocaleTimeString("en-GB", {
                   hour: "2-digit",
                   minute: "2-digit",
                 })}
               </span>
+              {!entryBlocked && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={deletingId === r.id}
+                  aria-label={`حذف حضور ${r.studentName}`}
+                  title={`حذف حضور ${r.studentName}`}
+                  className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
+                  onClick={() => void handleDeleteRow(r.id, r.studentName)}
+                >
+                  {deletingId === r.id ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Trash2 className="size-4" />
+                  )}
+                </Button>
+              )}
             </li>
           ))}
         </ul>
@@ -253,6 +311,22 @@ function TeacherTodayList({ date, mosqueId }: { date: string; mosqueId: string }
 
 function TodayList({ date, mosqueId }: { date: string; mosqueId: string }) {
   const { data = [], isLoading } = useQuery(dayAttendanceQuery(date, mosqueId));
+  const qc = useQueryClient();
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const handleDeleteRow = async (id: string, fullName: string) => {
+    if (deletingId) return;
+    setDeletingId(id);
+    try {
+      await deleteAttendance(id, qc);
+      toast.success(`تم حذف حضور ${fullName}`);
+    } catch {
+      toast.error("تعذّر حذف الحضور، حاول مرة أخرى");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <section className="mt-8 rounded-[2rem] p-6 surface">
       <div className="flex items-center justify-between">
@@ -283,13 +357,29 @@ function TodayList({ date, mosqueId }: { date: string; mosqueId: string }) {
               <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-bold text-primary tabular-nums">
                 {data.length - i}
               </span>
-              <span className="truncate">{r.full_name}</span>
-              <span className="ms-auto text-xs text-muted-foreground tabular-nums" dir="ltr">
+              <span className="min-w-0 flex-1 truncate">{r.full_name}</span>
+              <span className="text-xs text-muted-foreground tabular-nums" dir="ltr">
                 {new Date(r.created_at).toLocaleTimeString("en-GB", {
                   hour: "2-digit",
                   minute: "2-digit",
                 })}
               </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={deletingId === r.id}
+                aria-label={`حذف حضور ${r.full_name}`}
+                title={`حذف حضور ${r.full_name}`}
+                className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
+                onClick={() => void handleDeleteRow(r.id, r.full_name)}
+              >
+                {deletingId === r.id ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Trash2 className="size-4" />
+                )}
+              </Button>
             </li>
           ))}
         </ul>

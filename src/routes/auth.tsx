@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   ArrowRight,
-  Chrome,
   Eye,
   EyeOff,
   KeyRound,
@@ -21,7 +20,6 @@ import { Label } from "@/components/ui/label";
 import {
   fetchAuthState,
   getPublicMosqueMeta,
-  loginWithGoogle,
   loginWithPassword,
   setupPrimaryAdminAccount,
 } from "@/lib/data";
@@ -82,7 +80,6 @@ function AuthPage() {
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
   const [initError, setInitError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState("");
 
   const [fullName, setFullName] = useState("");
@@ -213,7 +210,7 @@ function AuthPage() {
 
   const isSetupMode = needsSetup === true;
   const targetMosque = targetMosqueQuery.data;
-  const anyBusy = busy || googleBusy;
+  const anyBusy = busy;
 
   return (
     <AppShell
@@ -232,10 +229,10 @@ function AuthPage() {
           </h2>
           <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground sm:text-sm">
             {isSetupMode
-              ? "لأول دخول: يمكنك الاعتماد فوراً كمدير أساسي عبر Google أو إعداد اسم مستخدم وكلمة مرور"
+              ? "أنشئ حساب المدير الأساسي باسم المستخدم وكلمة المرور لبدء إدارة المساجد والطلاب"
               : targetMosque
                 ? `تسجيل الدخول لإدارة ومعلمي «${targetMosque.name}» أو المدير الأساسي`
-                : "سجّل الدخول بحساب Google المعتمد أو باسم المستخدم للدخول إلى لوحة الإدارة أو المسجد"}
+                : "سجّل الدخول باسم المستخدم وكلمة المرور للدخول إلى لوحة الإدارة أو المسجد"}
           </p>
         </div>
 

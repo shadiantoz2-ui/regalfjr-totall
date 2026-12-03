@@ -13,9 +13,9 @@
    - A mosque admin can NEVER create a staff account with `isPrimaryAdmin == true` or for a different `mosqueId`, nor modify/delete the primary admin or themselves.
    - `staff_accounts` contains PII (`email`); teachers can only `get` their own email-keyed account and can never `list` `staff_accounts`.
 3. **Relational & Referential Integrity + Teacher Entry Lock**:
-   - Creating an attendance record `/mosques/{mosqueId}/attendance/{id}` requires `exists(/mosques/{mosqueId}/students/{student_id})`, `attended_on + '_' + student_id == id`, `recorded_by_uid == request.auth.uid`, and `mosqueId` match.
-   - Teachers can only create students or attendance inside their mosque when `get(/mosques/{mosqueId}).data.teacherEntryEnabled == true`. Admins bypass this lock.
-   - Attendance records are immutable (`allow update: if false`). Only Mosque Admin or Primary Admin can delete students or attendance.
+   - Creating an attendance record `/mosques/{mosqueId}/attendance/{id}` requires `studentExistsAfter(mosqueId, student_id)` (`exists` or `existsAfter` in the same atomic batch), `attended_on + '_' + student_id == id`, `recorded_by_uid == request.auth.uid`, and `mosqueId` match.
+   - Teachers can only create students or attendance inside their mosque when `get(/mosques/{mosqueId}).data.teacherEntryEnabled == true`, and can delete only attendance records they recorded while teacher entry is open. Admins bypass this lock.
+   - Attendance records are immutable (`allow update: if false`). Mosque Admin or Primary Admin can delete students or any attendance record in the mosque.
 4. **List Query Enforcement**:
    - Teachers can only `list` `/mosques/{mosqueId}/attendance` where `resource.data.recorded_by_uid == request.auth.uid`.
    - Admins of `mosqueId` and Primary Admin can `list` students and attendance for `mosqueId`.

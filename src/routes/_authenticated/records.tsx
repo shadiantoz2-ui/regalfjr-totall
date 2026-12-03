@@ -22,7 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatDateLong, localDateKey, normalizeName } from "@/lib/arabic";
 import {
-  addStudent,
+  addStudentAndRecordAttendance,
   dayAttendanceQuery,
   deleteAttendance,
   fetchAllAttendance,
@@ -227,8 +227,11 @@ function RecordsPage() {
                 duplicateText={(n) => `${n} مسجّل حضوره مسبقاً بتاريخ ${pastDate}`}
                 onConfirm={(s) => recordAttendance(qc, s, pastDate)}
                 onRegister={async (name) => {
-                  const res = await addStudent(name);
+                  const res = await addStudentAndRecordAttendance(qc, name, pastDate);
                   void qc.invalidateQueries({ queryKey: ["students"] });
+                  void qc.invalidateQueries({ queryKey: ["attendance"] });
+                  void qc.invalidateQueries({ queryKey: ["public-results"] });
+                  void qc.invalidateQueries({ queryKey: ["platform-overview"] });
                   if (res.status === "invalid") throw new Error("invalid");
                   return res;
                 }}
@@ -349,10 +352,8 @@ function DayList({ date, mosqueId }: { date: string; mosqueId: string }) {
                     aria-label={`إلغاء حضور ${r.full_name}`}
                     className="shrink-0 text-muted-foreground hover:text-destructive"
                     onClick={async () => {
-                      await deleteAttendance(r.id);
+                      await deleteAttendance(r.id, qc);
                       toast.success("تم إلغاء الحضور");
-                      void qc.invalidateQueries({ queryKey: ["attendance"] });
-                      void qc.invalidateQueries({ queryKey: ["platform-overview"] });
                     }}
                   >
                     <Trash2 />

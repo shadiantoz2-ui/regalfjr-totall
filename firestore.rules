@@ -106,6 +106,14 @@ service cloud.firestore {
         );
     }
 
+    function studentExistsAfter(mosqueId, studentId) {
+      return isValidId(studentId)
+        && (
+          exists(/databases/$(database)/documents/mosques/$(mosqueId)/students/$(studentId))
+          || existsAfter(/databases/$(database)/documents/mosques/$(mosqueId)/students/$(studentId))
+        );
+    }
+
     function isTeacherEntryOpen(mosqueId) {
       return mosqueExists(mosqueId)
         && get(/databases/$(database)/documents/mosques/$(mosqueId)).data.teacherEntryEnabled == true;
@@ -421,13 +429,18 @@ service cloud.firestore {
           && isValidAttendance(incoming(), mosqueId)
           && incoming().createdAt == request.time
           && attendanceId == (incoming().attended_on + '_' + incoming().student_id)
-          && exists(/databases/$(database)/documents/mosques/$(mosqueId)/students/$(incoming().student_id))
+          && studentExistsAfter(mosqueId, incoming().student_id)
           && (
             isMosqueAdmin(mosqueId)
             || (isMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId))
           );
         allow update: if false;
-        allow delete: if isValidId(mosqueId) && isValidId(attendanceId) && isMosqueAdmin(mosqueId);
+        allow delete: if isValidId(mosqueId)
+          && isValidId(attendanceId)
+          && (
+            isMosqueAdmin(mosqueId)
+            || (isMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId) && existing().recorded_by_uid == request.auth.uid)
+          );
       }
 
       // Isolated per-mosque public leaderboard summary (/mosques/{mosqueId}/public_results/latest)
