@@ -6,6 +6,7 @@ import {
   getCountFromServer,
   getDoc,
   getDocs,
+  limit,
   orderBy,
   query,
   serverTimestamp,
@@ -1242,17 +1243,23 @@ export async function addStudentFirestore(
   const { valid, full_name, normalized_name } = validateStudentDisplayName(rawName);
   if (!valid || full_name.split(" ").length < 2) return { status: "invalid" };
 
+  const path = `mosques/${mosqueId}/students`;
+  // Start the duplicate lookup right away so it runs alongside the permission checks
+  // instead of after them — saves a full Firestore round trip per added student.
+  const dupPromise = getDocs(
+    query(
+      collection(db, "mosques", mosqueId, "students"),
+      where("normalized_name", "==", normalized_name),
+      limit(1),
+    ),
+  );
+  dupPromise.catch(() => {});
+
   const caller = await resolveCallerProfile();
   await assertMosqueTeacherEntryAllowed(mosqueId, caller.role);
 
-  const path = `mosques/${mosqueId}/students`;
   try {
-    const dupSnap = await getDocs(
-      query(
-        collection(db, "mosques", mosqueId, "students"),
-        where("normalized_name", "==", normalized_name),
-      ),
-    );
+    const dupSnap = await dupPromise;
     if (!dupSnap.empty) {
       const first = dupSnap.docs[0]!;
       const existingName = String(first.data()["full_name"] ?? full_name);
