@@ -209,7 +209,6 @@ export function AppShell({
             src={displayMosqueLogo || "/assets/aistudio/5803424054936015492_119_8c006c06.jpg"}
             alt={displayMosqueName ?? "رجال الفجر"}
             compact={compact}
-            {...(!displayMosqueLogo ? { innerClassName: "bg-black p-[4%]" } : {})}
             className="transition-transform duration-500 group-hover:scale-[1.03]"
           />
           <h1

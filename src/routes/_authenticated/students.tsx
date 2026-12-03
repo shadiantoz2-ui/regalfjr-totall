@@ -179,6 +179,20 @@ function StudentsPage() {
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["students"] });
 
+  // Put newly saved students straight into the cached list (kept in name order) so they
+  // show up instantly, instead of waiting for the whole roster to be downloaded again.
+  const insertStudentsIntoCache = (added: Student[]) => {
+    if (!added.length) return;
+    const key = studentsQuery(activeMosqueId).queryKey;
+    qc.setQueryData<Student[]>(key, (prev) => {
+      const byId = new Map((prev ?? []).map((s) => [s.id, s]));
+      for (const s of added) byId.set(s.id, s);
+      return Array.from(byId.values()).sort((a, b) => a.full_name.localeCompare(b.full_name));
+    });
+    // Mark other cached copies stale without refetching now; they refresh on next use.
+    void qc.invalidateQueries({ queryKey: ["students"], refetchType: "none" });
+  };
+
   const openEdit = (student: Student) => {
     setEditingStudent(student);
     setEditName(student.full_name);
@@ -238,6 +252,11 @@ function StudentsPage() {
       toast.error("اكتب الاسم والكنية على الأقل");
       return;
     }
+    // Already in the loaded list: no need to ask the server.
+    if (exact.has(normalizeName(clean))) {
+      setDupes([clean]);
+      return;
+    }
     setBusy(true);
     try {
       const res = await addStudent(clean);
@@ -246,7 +265,7 @@ function StudentsPage() {
         toast.success(`تمت إضافة ${res.student.full_name}`);
         setName("");
         setDupes([]);
-        await refresh();
+        insertStudentsIntoCache([res.student]);
         setPendingTodayAttendance([res.student]);
       }
     } catch (err) {
@@ -277,7 +296,7 @@ function StudentsPage() {
       }
       setBulk("");
       setBulkOpen(false);
-      await refresh();
+      insertStudentsIntoCache(created);
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
         void qc.invalidateQueries({ queryKey: ["teacher-entry"] });
