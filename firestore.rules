@@ -1,0 +1,644 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSignedInUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3;
+    }
+
+    function isVerifiedEmailUser() {
+      return isSignedInUser() && request.auth.token.email_verified == true;
+    }
+
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function emailDocKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function hasStaffProfile(uid) {
+      return exists(/databases/$(database)/documents/staff_profiles/$(uid));
+    }
+
+    function getStaffProfile(uid) {
+      return get(/databases/$(database)/documents/staff_profiles/$(uid)).data;
+    }
+
+    function isPrimaryBootstrapAdmin(uid) {
+      return exists(/databases/$(database)/documents/app_settings/bootstrap)
+        && get(/databases/$(database)/documents/app_settings/bootstrap).data.adminUid == uid;
+    }
+
+    // One-time atomic claim when /app_settings/bootstrap does not yet exist.
+    function isInitialAdminBootstrap() {
+      return isSignedInUser()
+        && !exists(/databases/$(database)/documents/app_settings/bootstrap)
+        && existsAfter(/databases/$(database)/documents/app_settings/bootstrap)
+        && getAfter(/databases/$(database)/documents/app_settings/bootstrap).data.initialized == true
+        && getAfter(/databases/$(database)/documents/app_settings/bootstrap).data.adminUid == request.auth.uid;
+    }
+
+    function isPrimaryAdmin() {
+      return isSignedInUser()
+        && hasStaffProfile(request.auth.uid)
+        && getStaffProfile(request.auth.uid).role == 'admin'
+        && getStaffProfile(request.auth.uid).isPrimaryAdmin == true;
+    }
+
+    function isMosqueAdmin(mosqueId) {
+      return isPrimaryAdmin()
+        || (
+          isValidId(mosqueId)
+          && isSignedInUser()
+          && hasStaffProfile(request.auth.uid)
+          && getStaffProfile(request.auth.uid).role == 'admin'
+          && getStaffProfile(request.auth.uid).mosqueId == mosqueId
+        );
+    }
+
+    function isMosqueTeacher(mosqueId) {
+      return isValidId(mosqueId)
+        && isSignedInUser()
+        && hasStaffProfile(request.auth.uid)
+        && getStaffProfile(request.auth.uid).role == 'teacher'
+        && getStaffProfile(request.auth.uid).mosqueId == mosqueId;
+    }
+
+    function isMosqueStaff(mosqueId) {
+      return isMosqueAdmin(mosqueId) || isMosqueTeacher(mosqueId);
+    }
+
+    function mosqueExists(mosqueId) {
+      return isValidId(mosqueId)
+        && exists(/databases/$(database)/documents/mosques/$(mosqueId));
+    }
+
+    function mosqueExistsAfter(mosqueId) {
+      return isValidId(mosqueId)
+        && (
+          exists(/databases/$(database)/documents/mosques/$(mosqueId))
+          || existsAfter(/databases/$(database)/documents/mosques/$(mosqueId))
+        );
+    }
+
+    function isTeacherEntryOpen(mosqueId) {
+      return mosqueExists(mosqueId)
+        && get(/databases/$(database)/documents/mosques/$(mosqueId)).data.teacherEntryEnabled == true;
+    }
+
+    // Pending invite activation for verified Google sign-in accounts
+    function isClaimingOwnPendingInvite() {
+      return isVerifiedEmailUser()
+        && exists(/databases/$(database)/documents/staff_accounts/$(emailDocKey(callerEmail())))
+        && get(/databases/$(database)/documents/staff_accounts/$(emailDocKey(callerEmail()))).data.status == 'pending'
+        && get(/databases/$(database)/documents/staff_accounts/$(emailDocKey(callerEmail()))).data.uid == ''
+        && get(/databases/$(database)/documents/staff_accounts/$(emailDocKey(callerEmail()))).data.email == callerEmail()
+        && get(/databases/$(database)/documents/staff_accounts/$(emailDocKey(callerEmail()))).data.isPrimaryAdmin == false;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidMosque(data, mosqueId) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'normalizedName',
+          'slug',
+          'logoUrl',
+          'resultsPublic',
+          'teacherEntryEnabled',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'normalizedName',
+          'slug',
+          'logoUrl',
+          'resultsPublic',
+          'teacherEntryEnabled',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == mosqueId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.normalizedName is string && data.normalizedName.size() >= 2 && data.normalizedName.size() <= 80
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 120
+        && data.logoUrl is string && data.logoUrl.size() <= 700000
+        && data.resultsPublic is bool
+        && data.teacherEntryEnabled is bool
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffAccount(data) {
+      return data.keys().hasAll([
+          'name',
+          'email',
+          'username',
+          'role',
+          'isPrimaryAdmin',
+          'mosqueId',
+          'uid',
+          'status',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'email',
+          'username',
+          'role',
+          'isPrimaryAdmin',
+          'mosqueId',
+          'uid',
+          'status',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 64
+        && data.role in ['admin', 'teacher']
+        && data.isPrimaryAdmin is bool
+        && (
+          (data.isPrimaryAdmin == true && data.role == 'admin' && data.mosqueId == null)
+          || (data.isPrimaryAdmin == false && data.mosqueId is string && isValidId(data.mosqueId))
+        )
+        && data.uid is string && data.uid.size() <= 128
+        && data.status in ['pending', 'active']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128;
+    }
+
+    function isValidStaffProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'username',
+          'name',
+          'role',
+          'isPrimaryAdmin',
+          'mosqueId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'username',
+          'name',
+          'role',
+          'isPrimaryAdmin',
+          'mosqueId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.role in ['admin', 'teacher']
+        && data.isPrimaryAdmin is bool
+        && (
+          (data.isPrimaryAdmin == true && data.role == 'admin' && data.mosqueId == null)
+          || (data.isPrimaryAdmin == false && data.mosqueId is string && isValidId(data.mosqueId))
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBootstrapConfig(data) {
+      return data.keys().hasAll(['initialized', 'adminUid', 'adminEmail', 'createdAt'])
+        && data.keys().hasOnly(['initialized', 'adminUid', 'adminEmail', 'createdAt'])
+        && data.initialized == true
+        && data.adminUid is string && data.adminUid == request.auth.uid && data.adminUid.size() >= 1 && data.adminUid.size() <= 128
+        && data.adminEmail is string && data.adminEmail == callerEmail() && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 150
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudent(data, mosqueId) {
+      return data.keys().hasAll(['mosqueId', 'full_name', 'normalized_name', 'createdAt', 'updatedAt', 'createdByUid'])
+        && data.keys().hasOnly(['mosqueId', 'full_name', 'normalized_name', 'createdAt', 'updatedAt', 'createdByUid'])
+        && data.mosqueId is string && data.mosqueId == mosqueId && isValidId(data.mosqueId)
+        && data.full_name is string && data.full_name.size() >= 2 && data.full_name.size() <= 120
+        && data.normalized_name is string && data.normalized_name.size() >= 2 && data.normalized_name.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128;
+    }
+
+    function isValidAttendance(data, mosqueId) {
+      return data.keys().hasAll([
+          'mosqueId',
+          'student_id',
+          'student_name',
+          'attended_on',
+          'recorded_by_uid',
+          'recorded_by_name',
+          'recorded_by_email',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'mosqueId',
+          'student_id',
+          'student_name',
+          'attended_on',
+          'recorded_by_uid',
+          'recorded_by_name',
+          'recorded_by_email',
+          'createdAt'
+        ])
+        && data.mosqueId is string && data.mosqueId == mosqueId && isValidId(data.mosqueId)
+        && isValidId(data.student_id)
+        && data.student_name is string && data.student_name.size() >= 2 && data.student_name.size() <= 120
+        && data.attended_on is string && data.attended_on.size() == 10 && data.attended_on.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.recorded_by_uid is string && data.recorded_by_uid == request.auth.uid && data.recorded_by_uid.size() >= 1 && data.recorded_by_uid.size() <= 128
+        && data.recorded_by_name is string && data.recorded_by_name.size() >= 1 && data.recorded_by_name.size() <= 80
+        && data.recorded_by_email is string && data.recorded_by_email.size() >= 3 && data.recorded_by_email.size() <= 150
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPublicResults(data, mosqueId) {
+      return data.keys().hasAll(['mosqueId', 'results_public', 'rows', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['mosqueId', 'results_public', 'rows', 'updatedAt', 'updatedByUid'])
+        && data.mosqueId is string && data.mosqueId == mosqueId && isValidId(data.mosqueId)
+        && data.results_public is bool
+        && data.rows is list && data.rows.size() <= 1000
+        && (
+          data.rows.size() == 0
+          || (
+            data.rows[0] is map
+            && data.rows[0].keys().hasAll(['full_name', 'days'])
+            && data.rows[0].keys().hasOnly(['full_name', 'days'])
+            && data.rows[0].full_name is string && data.rows[0].full_name.size() >= 1 && data.rows[0].full_name.size() <= 120
+            && data.rows[0].days is number && data.rows[0].days >= 0
+          )
+        )
+        && data.updatedAt is timestamp
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128;
+    }
+
+    function isValidAssistantChat(data, chatKey) {
+      return data.keys().hasAll(['user_id', 'mosque_id', 'conversations', 'notes', 'tool_runs', 'updatedAt'])
+        && data.keys().hasOnly(['user_id', 'mosque_id', 'conversations', 'notes', 'tool_runs', 'updatedAt'])
+        && data.user_id is string && data.user_id == request.auth.uid && data.user_id.size() >= 1 && data.user_id.size() <= 128
+        && data.mosque_id is string && isValidId(data.mosque_id)
+        && chatKey == (data.user_id + '_' + data.mosque_id)
+        && data.conversations is list && data.conversations.size() <= 50
+        && data.notes is list && data.notes.size() <= 100
+        && data.tool_runs is number && data.tool_runs >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Connection test document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Bootstrap configuration (/app_settings/bootstrap)
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'bootstrap';
+      allow list: if false;
+      allow create: if isValidId(settingId)
+        && settingId == 'bootstrap'
+        && !exists(/databases/$(database)/documents/app_settings/bootstrap)
+        && isSignedInUser()
+        && isValidBootstrapConfig(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Mosques root collection: public metadata readable by all; created/deleted only by primary admin.
+    match /mosques/{mosqueId} {
+      allow get, list: if true;
+      allow create: if isValidId(mosqueId)
+        && isPrimaryAdmin()
+        && isValidMosque(incoming(), mosqueId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(mosqueId)
+        && isValidMosque(incoming(), mosqueId)
+        && incoming().id == existing().id
+        && incoming().slug == existing().slug
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isPrimaryAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'normalizedName',
+              'logoUrl',
+              'resultsPublic',
+              'teacherEntryEnabled',
+              'updatedAt'
+            ])
+          )
+          || (
+            isMosqueAdmin(mosqueId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'resultsPublic',
+              'teacherEntryEnabled',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(mosqueId) && isPrimaryAdmin();
+
+      // Isolated per-mosque students collection
+      match /students/{studentId} {
+        allow get: if isValidId(mosqueId) && isValidId(studentId) && isMosqueStaff(mosqueId);
+        allow list: if isValidId(mosqueId) && isMosqueStaff(mosqueId);
+        allow create: if isValidId(mosqueId)
+          && isValidId(studentId)
+          && isValidStudent(incoming(), mosqueId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().createdByUid == request.auth.uid
+          && (
+            isMosqueAdmin(mosqueId)
+            || (isMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId))
+          );
+        allow update: if isValidId(mosqueId)
+          && isValidId(studentId)
+          && isMosqueStaff(mosqueId)
+          && isValidStudent(incoming(), mosqueId)
+          && incoming().mosqueId == existing().mosqueId
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'normalized_name', 'updatedAt']);
+        allow delete: if isValidId(mosqueId) && isValidId(studentId) && isMosqueAdmin(mosqueId);
+      }
+
+      // Isolated per-mosque attendance collection: deterministic ID (${attended_on}_${student_id}), immutable once recorded.
+      match /attendance/{attendanceId} {
+        allow get: if isValidId(mosqueId) && isValidId(attendanceId) && isMosqueStaff(mosqueId);
+        allow list: if isValidId(mosqueId) && isSignedInUser() && (
+          isMosqueAdmin(mosqueId)
+          || (isMosqueTeacher(mosqueId) && existing().recorded_by_uid == request.auth.uid)
+        );
+        allow create: if isValidId(mosqueId)
+          && isValidId(attendanceId)
+          && isValidAttendance(incoming(), mosqueId)
+          && incoming().createdAt == request.time
+          && attendanceId == (incoming().attended_on + '_' + incoming().student_id)
+          && exists(/databases/$(database)/documents/mosques/$(mosqueId)/students/$(incoming().student_id))
+          && (
+            isMosqueAdmin(mosqueId)
+            || (isMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId))
+          );
+        allow update: if false;
+        allow delete: if isValidId(mosqueId) && isValidId(attendanceId) && isMosqueAdmin(mosqueId);
+      }
+
+      // Isolated per-mosque public leaderboard summary (/mosques/{mosqueId}/public_results/latest)
+      match /public_results/{docId} {
+        allow get: if isValidId(mosqueId)
+          && isValidId(docId)
+          && docId == 'latest'
+          && (
+            (resource != null && existing().results_public == true)
+            || (mosqueExists(mosqueId) && get(/databases/$(database)/documents/mosques/$(mosqueId)).data.resultsPublic == true)
+            || isMosqueStaff(mosqueId)
+          );
+        allow list: if false;
+        allow create, update: if isValidId(mosqueId)
+          && isValidId(docId)
+          && docId == 'latest'
+          && isMosqueStaff(mosqueId)
+          && mosqueExistsAfter(mosqueId)
+          && isValidPublicResults(incoming(), mosqueId)
+          && incoming().updatedAt == request.time
+          && (
+            isMosqueAdmin(mosqueId)
+            || incoming().results_public == get(/databases/$(database)/documents/mosques/$(mosqueId)).data.resultsPublic
+          );
+        allow delete: if isValidId(mosqueId) && isValidId(docId) && isPrimaryAdmin();
+      }
+    }
+
+    // Staff accounts: indexed by normalized emailDocKey(email)
+    match /staff_accounts/{accountId} {
+      allow get: if isValidId(accountId) && (
+        isPrimaryAdmin()
+        || (isSignedInUser() && accountId == emailDocKey(callerEmail()))
+        || (resource == null && isSignedInUser() && hasStaffProfile(request.auth.uid) && getStaffProfile(request.auth.uid).role == 'admin')
+        || (resource != null && existing().mosqueId is string && isMosqueAdmin(existing().mosqueId))
+      );
+      allow list: if isPrimaryAdmin()
+        || (
+          isSignedInUser()
+          && hasStaffProfile(request.auth.uid)
+          && getStaffProfile(request.auth.uid).role == 'admin'
+          && getStaffProfile(request.auth.uid).mosqueId is string
+          && existing().mosqueId == getStaffProfile(request.auth.uid).mosqueId
+        );
+      allow create: if isValidId(accountId)
+        && isSignedInUser()
+        && isValidStaffAccount(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().createdByUid == request.auth.uid
+        && accountId == emailDocKey(incoming().email)
+        && (
+          (
+            isPrimaryAdmin()
+            && incoming().isPrimaryAdmin == false
+            && incoming().mosqueId is string
+            && mosqueExists(incoming().mosqueId)
+          )
+          || (
+            incoming().isPrimaryAdmin == false
+            && incoming().mosqueId is string
+            && isMosqueAdmin(incoming().mosqueId)
+            && mosqueExists(incoming().mosqueId)
+          )
+          || (
+            isInitialAdminBootstrap()
+            && incoming().email == callerEmail()
+            && incoming().uid == request.auth.uid
+            && incoming().status == 'active'
+            && incoming().role == 'admin'
+            && incoming().isPrimaryAdmin == true
+            && incoming().mosqueId == null
+          )
+        );
+      allow update: if isValidId(accountId)
+        && isValidStaffAccount(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().email == existing().email
+        && incoming().username == existing().username
+        && incoming().isPrimaryAdmin == existing().isPrimaryAdmin
+        && incoming().mosqueId == existing().mosqueId
+        && incoming().updatedAt == request.time
+        && (
+          (
+            (
+              isPrimaryAdmin()
+              || (existing().mosqueId is string && isMosqueAdmin(existing().mosqueId) && existing().isPrimaryAdmin == false)
+            )
+            && incoming().uid == existing().uid
+            && (!isPrimaryBootstrapAdmin(existing().uid) || incoming().role == 'admin')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'status', 'updatedAt'])
+          )
+          || (
+            // Invited pending Google user claiming their own account on first verified sign-in
+            isVerifiedEmailUser()
+            && accountId == emailDocKey(callerEmail())
+            && existing().status == 'pending'
+            && existing().uid == ''
+            && existing().isPrimaryAdmin == false
+            && incoming().uid == request.auth.uid
+            && incoming().status == 'active'
+            && incoming().name == existing().name
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(accountId)
+        && existing().uid != request.auth.uid
+        && existing().isPrimaryAdmin == false
+        && !isPrimaryBootstrapAdmin(existing().uid)
+        && (
+          isPrimaryAdmin()
+          || (existing().mosqueId is string && isMosqueAdmin(existing().mosqueId))
+        );
+    }
+
+    // UID-keyed staff profiles: instant RBAC lookup per user
+    match /staff_profiles/{userId} {
+      allow get: if isValidId(userId) && isSignedInUser() && (
+        userId == request.auth.uid
+        || isPrimaryAdmin()
+        || (resource != null && existing().mosqueId is string && isMosqueAdmin(existing().mosqueId))
+      );
+      allow list: if isPrimaryAdmin()
+        || (
+          isSignedInUser()
+          && hasStaffProfile(request.auth.uid)
+          && getStaffProfile(request.auth.uid).role == 'admin'
+          && getStaffProfile(request.auth.uid).mosqueId is string
+          && existing().mosqueId == getStaffProfile(request.auth.uid).mosqueId
+        );
+      allow create: if isValidId(userId)
+        && isSignedInUser()
+        && isValidStaffProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isPrimaryAdmin()
+            && incoming().isPrimaryAdmin == false
+            && incoming().mosqueId is string
+            && mosqueExists(incoming().mosqueId)
+          )
+          || (
+            incoming().isPrimaryAdmin == false
+            && incoming().mosqueId is string
+            && isMosqueAdmin(incoming().mosqueId)
+            && mosqueExists(incoming().mosqueId)
+          )
+          || (
+            isInitialAdminBootstrap()
+            && userId == request.auth.uid
+            && incoming().email == callerEmail()
+            && incoming().role == 'admin'
+            && incoming().isPrimaryAdmin == true
+            && incoming().mosqueId == null
+          )
+          || (
+            // Verified Google user activating their own pending invite
+            isClaimingOwnPendingInvite()
+            && userId == request.auth.uid
+            && incoming().email == callerEmail()
+            && incoming().isPrimaryAdmin == false
+            && incoming().role == get(/databases/$(database)/documents/staff_accounts/$(emailDocKey(callerEmail()))).data.role
+            && incoming().mosqueId == get(/databases/$(database)/documents/staff_accounts/$(emailDocKey(callerEmail()))).data.mosqueId
+          )
+        );
+      allow update: if isValidId(userId)
+        && isValidStaffProfile(incoming(), userId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().username == existing().username
+        && incoming().isPrimaryAdmin == existing().isPrimaryAdmin
+        && incoming().mosqueId == existing().mosqueId
+        && incoming().updatedAt == request.time
+        && (!isPrimaryBootstrapAdmin(userId) || incoming().role == 'admin')
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'updatedAt'])
+        && (
+          isPrimaryAdmin()
+          || (existing().mosqueId is string && isMosqueAdmin(existing().mosqueId) && existing().isPrimaryAdmin == false)
+        );
+      allow delete: if isValidId(userId)
+        && userId != request.auth.uid
+        && existing().isPrimaryAdmin == false
+        && !isPrimaryBootstrapAdmin(userId)
+        && (
+          isPrimaryAdmin()
+          || (existing().mosqueId is string && isMosqueAdmin(existing().mosqueId))
+        );
+    }
+
+    // Per-admin per-mosque AI assistant history and notes
+    match /assistant_chats/{chatKey} {
+      allow get: if isValidId(chatKey)
+        && isSignedInUser()
+        && (
+          (resource == null && chatKey.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$'))
+          || (resource != null && existing().user_id == request.auth.uid && isMosqueAdmin(existing().mosque_id))
+        );
+      allow list: if false;
+      allow create, update: if isValidId(chatKey)
+        && isSignedInUser()
+        && isValidAssistantChat(incoming(), chatKey)
+        && isMosqueAdmin(incoming().mosque_id)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(chatKey)
+        && isSignedInUser()
+        && existing().user_id == request.auth.uid
+        && isMosqueAdmin(existing().mosque_id);
+    }
+  }
+}

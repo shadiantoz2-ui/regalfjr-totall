@@ -1,0 +1,469 @@
+{
+  "entities": {
+    "Mosque": {
+      "title": "Mosque",
+      "description": "Registered mosque entity with its own isolated students, attendance, public results, and staff accounts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique mosque document ID"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the mosque"
+        },
+        "normalizedName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Normalized mosque name for uniqueness and search"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "URL-safe identifier for the mosque"
+        },
+        "logoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 700000,
+          "description": "Optional mosque logo URL or compressed base64 data URI"
+        },
+        "resultsPublic": {
+          "type": "boolean",
+          "description": "Whether the mosque public results leaderboard is visible"
+        },
+        "teacherEntryEnabled": {
+          "type": "boolean",
+          "description": "Whether teachers in this mosque can record attendance and add students"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the primary admin who created the mosque"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the mosque was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the mosque was last updated"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "normalizedName",
+        "slug",
+        "logoUrl",
+        "resultsPublic",
+        "teacherEntryEnabled",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffAccount": {
+      "title": "StaffAccount",
+      "description": "Authorized primary admin, mosque admin, or teacher account record managed by administrators.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the staff member"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+          "description": "Normalized login email address"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "description": "Display username derived from login"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "teacher"],
+          "description": "Staff access role"
+        },
+        "isPrimaryAdmin": {
+          "type": "boolean",
+          "description": "True only for the platform-wide primary administrator"
+        },
+        "mosqueId": {
+          "type": ["string", "null"],
+          "description": "Assigned mosque ID for mosque admins/teachers, or null for primary admin"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Bound Firebase Auth UID (empty while pending first Google sign-in)"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "active"],
+          "description": "Whether the staff account has completed activation"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account was last updated"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the admin who created this account"
+        }
+      },
+      "required": [
+        "name",
+        "email",
+        "username",
+        "role",
+        "isPrimaryAdmin",
+        "mosqueId",
+        "uid",
+        "status",
+        "createdAt",
+        "updatedAt",
+        "createdByUid"
+      ]
+    },
+    "StaffProfile": {
+      "title": "StaffProfile",
+      "description": "Active UID-keyed staff profile used by security rules for instant mosque-scoped RBAC lookup.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150,
+          "description": "Normalized login email address"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "description": "Normalized login username"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "teacher"],
+          "description": "Authoritative role"
+        },
+        "isPrimaryAdmin": {
+          "type": "boolean",
+          "description": "True only for the platform primary admin"
+        },
+        "mosqueId": {
+          "type": ["string", "null"],
+          "description": "Assigned mosque ID or null for primary admin"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "username",
+        "name",
+        "role",
+        "isPrimaryAdmin",
+        "mosqueId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BootstrapConfig": {
+      "title": "BootstrapConfig",
+      "description": "One-time immutable initialization marker recording the primary admin UID.",
+      "type": "object",
+      "properties": {
+        "initialized": {
+          "type": "boolean",
+          "description": "True once the initial primary admin account has been created"
+        },
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the primary admin"
+        },
+        "adminEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150,
+          "description": "Normalized email of the primary admin"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["initialized", "adminUid", "adminEmail", "createdAt"]
+    },
+    "MosqueStudent": {
+      "title": "MosqueStudent",
+      "description": "Registered student participating in Fajr attendance within a specific mosque.",
+      "type": "object",
+      "properties": {
+        "mosqueId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent mosque ID"
+        },
+        "full_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Cleaned Arabic display name"
+        },
+        "normalized_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Normalized Arabic name used for duplicate prevention and fuzzy matching"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the staff member who registered the student"
+        }
+      },
+      "required": ["mosqueId", "full_name", "normalized_name", "createdAt", "updatedAt", "createdByUid"]
+    },
+    "MosqueAttendance": {
+      "title": "MosqueAttendance",
+      "description": "Daily attendance record for a student inside a specific mosque, keyed deterministically by date and student ID.",
+      "type": "object",
+      "properties": {
+        "mosqueId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent mosque ID"
+        },
+        "student_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Referenced student document ID"
+        },
+        "student_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Student display name at check-in time"
+        },
+        "attended_on": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Local attendance date (YYYY-MM-DD)"
+        },
+        "recorded_by_uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the teacher or admin who recorded this attendance"
+        },
+        "recorded_by_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Name of the teacher or admin who recorded this attendance"
+        },
+        "recorded_by_email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 150,
+          "description": "Email/login of the teacher or admin who recorded this attendance"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when attendance was recorded"
+        }
+      },
+      "required": [
+        "mosqueId",
+        "student_id",
+        "student_name",
+        "attended_on",
+        "recorded_by_uid",
+        "recorded_by_name",
+        "recorded_by_email",
+        "createdAt"
+      ]
+    },
+    "MosquePublicResults": {
+      "title": "MosquePublicResults",
+      "description": "Public leaderboard summary document for a specific mosque containing only student display names and day counts.",
+      "type": "object",
+      "properties": {
+        "mosqueId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent mosque ID"
+        },
+        "results_public": {
+          "type": "boolean",
+          "description": "Whether the snapshot is publicly readable"
+        },
+        "rows": {
+          "type": "array",
+          "description": "Aggregated student attendance day counts"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the staff member who updated the snapshot"
+        }
+      },
+      "required": ["mosqueId", "results_public", "rows", "updatedAt", "updatedByUid"]
+    },
+    "AssistantChat": {
+      "title": "AssistantChat",
+      "description": "Saved AI assistant conversations and notes scoped per admin user and mosque.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Owner admin UID"
+        },
+        "mosque_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Scoped mosque ID"
+        },
+        "conversations": {
+          "type": "array",
+          "description": "Saved conversation metadata and message entries"
+        },
+        "notes": {
+          "type": "array",
+          "description": "Saved admin notes for the assistant"
+        },
+        "tool_runs": {
+          "type": "number",
+          "description": "Count of executed tool runs"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["user_id", "mosque_id", "conversations", "notes", "tool_runs", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/mosques/{mosqueId}": {
+      "schema": { "$ref": "#/entities/Mosque" },
+      "description": "Registered mosques with name, logo, and per-mosque public visibility & teacher-entry settings"
+    },
+    "/mosques/{mosqueId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/MosqueStudent" },
+      "description": "Isolated student roster for a specific mosque"
+    },
+    "/mosques/{mosqueId}/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/MosqueAttendance" },
+      "description": "Isolated daily student attendance records for a specific mosque"
+    },
+    "/mosques/{mosqueId}/public_results/{docId}": {
+      "schema": { "$ref": "#/entities/MosquePublicResults" },
+      "description": "Public leaderboard summary (/mosques/{mosqueId}/public_results/latest)"
+    },
+    "/staff_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/StaffAccount" },
+      "description": "Admin-managed primary admin, mosque admin, and teacher accounts indexed by normalized email key"
+    },
+    "/staff_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/StaffProfile" },
+      "description": "Active UID-keyed staff profiles and mosque scoping used for instant RBAC lookup"
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/BootstrapConfig" },
+      "description": "One-time primary admin bootstrap marker (/app_settings/bootstrap)"
+    },
+    "/assistant_chats/{chatKey}": {
+      "schema": { "$ref": "#/entities/AssistantChat" },
+      "description": "Per-admin per-mosque AI assistant conversations and notes"
+    }
+  }
+}
