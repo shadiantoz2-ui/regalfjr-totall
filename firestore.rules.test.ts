@@ -90,12 +90,10 @@ test("scopes mosque staff, students, attendance, and teacher entry strictly by m
   assert.ok(rules.includes("allow update: if false;"));
 });
 
-test("supports verified Gmail pending-invite activation without letting arbitrary users claim admin", () => {
-  assert.ok(rules.includes("function isClaimingOwnPendingInvite()"));
-  assert.ok(rules.includes("request.auth.token.email_verified == true"));
-  assert.ok(rules.includes("existing().status == 'pending'"));
-  assert.ok(rules.includes("existing().uid == ''"));
-  assert.ok(rules.includes("existing().isPrimaryAdmin == false"));
+test("disables self-service Google invite claiming so only admins or initial bootstrap create staff profiles", () => {
+  assert.ok(!rules.includes("isClaimingOwnPendingInvite"));
+  assert.ok(rules.includes("isInitialAdminBootstrap()"));
+  assert.ok(rules.includes("incoming().isPrimaryAdmin == false"));
 });
 
 test("protects per-mosque public_results and assistant_chats against unauthorized access", () => {

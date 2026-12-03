@@ -2,10 +2,8 @@ import { getApps, initializeApp } from "firebase/app";
 import {
   createUserWithEmailAndPassword,
   getAuth,
-  GoogleAuthProvider,
   onAuthStateChanged,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut as firebaseSignOut,
   updateProfile,
   type User,
@@ -164,25 +162,7 @@ function mapFirebaseAuthError(err: unknown, fallback: string): string {
   if (code === "auth/weak-password") {
     return "كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل";
   }
-  if (code === "auth/popup-closed-by-user") {
-    return "تم إغلاق نافذة تسجيل الدخول عبر Google قبل إتمام العملية";
-  }
-  if (code === "auth/cancelled-popup-request") {
-    return "تم إلغاء نافذة تسجيل الدخول، حاول مجدداً";
-  }
-  if (code === "auth/popup-blocked") {
-    return "حجب المتصفح نافذة تسجيل الدخول، اسمح بالنوافذ المنبثقة ثم حاول مجدداً";
-  }
-  if (code === "auth/account-exists-with-different-credential") {
-    return "هذا البريد الإلكتروني مسجّل بطريقة دخول مختلفة";
-  }
   return fallback;
-}
-
-function createGoogleAuthProvider(): GoogleAuthProvider {
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: "select_account" });
-  return provider;
 }
 
 export async function registerInitialAdmin(input: {
@@ -269,114 +249,6 @@ export async function registerInitialAdmin(input: {
   };
 }
 
-export async function registerInitialAdminWithGoogle(): Promise<StaffSessionUser> {
-  const alreadyInitialized = await isBootstrapInitialized();
-  if (alreadyInitialized) {
-    throw new Error("تم إعداد حساب المدير الأساسي مسبقاً، سجّل الدخول بحسابك");
-  }
-
-  let cred;
-  try {
-    cred = await signInWithPopup(auth, createGoogleAuthProvider());
-  } catch (err) {
-    throw new Error(mapFirebaseAuthError(err, "تعذّر تسجيل الدخول عبر Google"));
-  }
-
-  const email = cred.user.email ? normalizeEmail(cred.user.email) : "";
-  if (!email) {
-    await firebaseSignOut(auth).catch(() => {});
-    throw new Error("الحساب لا يحتوي على بريد إلكتروني صالح");
-  }
-  if (!cred.user.emailVerified) {
-    await firebaseSignOut(auth).catch(() => {});
-    throw new Error("يرجى تأكيد بريدك الإلكتروني في Google قبل المتابعة");
-  }
-
-  const initializedAfterPopup = await isBootstrapInitialized();
-  if (initializedAfterPopup) {
-    const resolved = await resolveAndSyncStaffSession(cred.user);
-    if (resolved.status === "authorized") {
-      return resolved.user;
-    }
-    await firebaseSignOut(auth).catch(() => {});
-    throw new Error(resolved.message ?? "تم إعداد حساب المدير الأساسي مسبقاً، سجّل الدخول بحسابك");
-  }
-
-  const displayName = (cred.user.displayName ?? "").trim() || deriveUsernameFromEmail(email);
-  const username = deriveUsernameFromEmail(email);
-
-  try {
-    const accountKey = emailDocKey(email);
-    const batch = writeBatch(db);
-    batch.set(doc(db, "app_settings", "bootstrap"), {
-      initialized: true,
-      adminUid: cred.user.uid,
-      adminEmail: email,
-      createdAt: serverTimestamp(),
-    });
-    batch.set(doc(db, "staff_accounts", accountKey), {
-      name: displayName,
-      email,
-      username,
-      role: "admin",
-      isPrimaryAdmin: true,
-      mosqueId: null,
-      uid: cred.user.uid,
-      status: "active",
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      createdByUid: cred.user.uid,
-    });
-    batch.set(doc(db, "staff_profiles", cred.user.uid), {
-      uid: cred.user.uid,
-      email,
-      username,
-      name: displayName,
-      role: "admin",
-      isPrimaryAdmin: true,
-      mosqueId: null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (err) {
-    await firebaseSignOut(auth).catch(() => {});
-    throw err;
-  }
-
-  return {
-    id: cred.user.uid,
-    name: displayName,
-    username,
-    email,
-    firebaseLinked: true,
-    role: "admin",
-    isPrimaryAdmin: true,
-    mosqueId: null,
-    mosqueName: null,
-    mosqueLogoUrl: null,
-  };
-}
-
-export async function signInStaffWithGoogle(targetMosqueId?: string): Promise<StaffSessionUser> {
-  let cred;
-  try {
-    cred = await signInWithPopup(auth, createGoogleAuthProvider());
-  } catch (err) {
-    throw new Error(mapFirebaseAuthError(err, "تعذّر تسجيل الدخول عبر Google"));
-  }
-
-  const resolved = await resolveAndSyncStaffSession(
-    cred.user,
-    targetMosqueId ? { targetMosqueId } : undefined,
-  );
-  if (resolved.status !== "authorized") {
-    await firebaseSignOut(auth).catch(() => {});
-    throw new Error(resolved.message ?? "هذا الحساب غير مصرح له بالدخول");
-  }
-  return resolved.user;
-}
-
 export async function signInStaffWithCredentials(
   username: string,
   password: string,
@@ -420,83 +292,6 @@ export async function signOutFirebase(): Promise<void> {
   await firebaseSignOut(auth);
 }
 
-async function activatePendingGoogleInvite(
-  user: User,
-  email: string,
-): Promise<Record<string, unknown> | null> {
-  const accountKey = emailDocKey(email);
-  const accountPath = `staff_accounts/${accountKey}`;
-  let accountSnap;
-  try {
-    accountSnap = await getDoc(doc(db, "staff_accounts", accountKey));
-  } catch {
-    return null;
-  }
-  if (!accountSnap.exists()) return null;
-
-  const acc = accountSnap.data();
-  const status = String(acc["status"] ?? "");
-  const uid = String(acc["uid"] ?? "");
-  const isPrimaryAdmin = acc["isPrimaryAdmin"] === true;
-  const docEmail = normalizeEmail(String(acc["email"] ?? ""));
-  const role = acc["role"] === "admin" ? "admin" : acc["role"] === "teacher" ? "teacher" : null;
-  const mosqueId =
-    typeof acc["mosqueId"] === "string" && acc["mosqueId"].trim() ? acc["mosqueId"].trim() : null;
-
-  if (
-    status !== "pending" ||
-    uid !== "" ||
-    isPrimaryAdmin ||
-    docEmail !== email ||
-    !role ||
-    !mosqueId
-  ) {
-    return null;
-  }
-
-  const name =
-    typeof acc["name"] === "string" && acc["name"].trim()
-      ? acc["name"].trim()
-      : (user.displayName ?? "").trim() || deriveUsernameFromEmail(email);
-  const username =
-    typeof acc["username"] === "string" && acc["username"].trim()
-      ? acc["username"].trim()
-      : deriveUsernameFromEmail(email);
-
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, "staff_accounts", accountKey), {
-      uid: user.uid,
-      status: "active",
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, "staff_profiles", user.uid), {
-      uid: user.uid,
-      email,
-      username,
-      name,
-      role,
-      isPrimaryAdmin: false,
-      mosqueId,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, accountPath);
-  }
-
-  return {
-    uid: user.uid,
-    email,
-    username,
-    name,
-    role,
-    isPrimaryAdmin: false,
-    mosqueId,
-  };
-}
-
 export async function resolveAndSyncStaffSession(
   user: User | null,
   options?: { targetMosqueId?: string },
@@ -522,19 +317,6 @@ export async function resolveAndSyncStaffSession(
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, profilePath);
-  }
-
-  if (!profileData) {
-    if (user.emailVerified) {
-      profileData = await activatePendingGoogleInvite(user, email);
-    } else if (user.providerData.some((p) => p.providerId === "google.com")) {
-      return {
-        status: "unauthorized",
-        reason: "unverified_email",
-        email,
-        message: "يرجى تأكيد بريدك الإلكتروني في Google قبل تسجيل الدخول",
-      };
-    }
   }
 
   const parsed = resolveStaffProfileForAccount(user.uid, email, profileData);

@@ -774,34 +774,25 @@ export async function createStaffAccountFirestore(input: {
     throw new ApiError("لا تملك صلاحية إضافة موظف لمسجد آخر", 403);
   }
 
-  const cleanGoogleEmail = input.email ? normalizeEmail(input.email) : "";
-  if (cleanGoogleEmail && !isValidStaffEmail(cleanGoogleEmail)) {
-    throw new Error("صيغة البريد الإلكتروني غير صالحة");
-  }
-
-  const hasPassword = typeof input.password === "string" && input.password.trim().length > 0;
-  const loginSeed = cleanGoogleEmail || (input.username ?? "").trim();
-
-  if (!hasPassword && !cleanGoogleEmail) {
-    throw new Error("أدخل كلمة المرور أو بريد Google للدخول السريع");
+  const loginSeed = (input.username ?? input.email ?? "").trim();
+  const password = input.password ?? "";
+  if (!password.trim()) {
+    throw new Error("أدخل كلمة المرور (6 أحرف على الأقل)");
   }
 
   const validated = validateStaffAccountInput({
     name: input.name,
     username: loginSeed,
-    ...(hasPassword ? { password: input.password } : {}),
+    password,
     role: input.role,
-    requirePassword: hasPassword,
+    requirePassword: true,
   });
   if (!validated.ok) {
     throw new Error(validated.error);
   }
 
-  const finalEmail = cleanGoogleEmail || validated.email;
-  const finalUsername =
-    input.username?.trim() && STAFF_LIMITS.USERNAME_PATTERN.test(normalizeEmail(input.username))
-      ? normalizeEmail(input.username)
-      : deriveUsernameFromEmail(finalEmail);
+  const finalEmail = validated.email;
+  const finalUsername = validated.username;
   const key = emailDocKey(finalEmail);
   const path = `staff_accounts/${key}`;
 
@@ -814,37 +805,34 @@ export async function createStaffAccountFirestore(input: {
     if (err instanceof Error && err.message.includes("مسجّل مسبقاً")) throw err;
     const code = extractErrorCode(err);
     if (code.includes("permission-denied")) {
-      throw new Error("هذا البريد الإلكتروني مسجّل مسبقاً في النظام");
+      throw new Error("اسم المستخدم هذا مسجّل مسبقاً في النظام");
     }
     handleFirestoreError(err, OperationType.GET, path);
   }
 
   let createdUid = "";
-  let status: "pending" | "active" = "pending";
+  const status: "pending" | "active" = "active";
 
-  if (hasPassword && input.password) {
-    try {
-      createdUid = await createManagedStaffAuthUser({
-        email: finalEmail,
-        password: input.password,
-        name: validated.name,
-      });
-      status = "active";
-    } catch (err) {
-      const code = extractErrorCode(err);
-      if (code === "auth/email-already-in-use") {
-        throw new Error("اسم المستخدم أو البريد مستخدم مسبقاً، اختر اسماً أو بريداً آخر");
-      }
-      if (code === "auth/operation-not-allowed") {
-        throw new Error(
-          "تسجيل الدخول بكلمة المرور غير مفعّل في Firebase؛ اترك كلمة المرور فارغة وأضف بريد Google ليتمكن المعلم من الدخول عبر Google فوراً",
-        );
-      }
-      if (code === "auth/weak-password") {
-        throw new Error("كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل");
-      }
-      throw new Error("تعذّر إنشاء بيانات الدخول لهذا الحساب");
+  try {
+    createdUid = await createManagedStaffAuthUser({
+      email: finalEmail,
+      password,
+      name: validated.name,
+    });
+  } catch (err) {
+    const code = extractErrorCode(err);
+    if (code === "auth/email-already-in-use") {
+      throw new Error("اسم المستخدم أو البريد مستخدم مسبقاً، اختر اسماً آخر");
     }
+    if (code === "auth/operation-not-allowed") {
+      throw new Error(
+        "تسجيل الدخول بكلمة المرور غير مفعّل في Firebase؛ فعّل مزود Email/Password من إعدادات Firebase Console",
+      );
+    }
+    if (code === "auth/weak-password") {
+      throw new Error("كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل");
+    }
+    throw new Error("تعذّر إنشاء بيانات الدخول لهذا الحساب");
   }
 
   try {

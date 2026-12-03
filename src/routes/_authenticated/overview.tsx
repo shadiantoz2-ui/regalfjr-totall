@@ -9,6 +9,7 @@ import {
   Database,
   ExternalLink,
   FileSpreadsheet,
+  History,
   ImagePlus,
   Loader2,
   Pencil,
@@ -50,6 +51,7 @@ import {
   exportMultiMosqueAttendanceApi,
   exportUnifiedDatabaseApi,
   platformOverviewQuery,
+  restoreFromLegacyDatabaseApi,
   updateMosqueApi,
 } from "@/lib/data";
 import { downloadMultiMosqueAttendanceExcel } from "@/lib/export-excel";
@@ -147,6 +149,7 @@ function PrimaryAdminOverviewPage() {
   // Expanded attendance lists per mosque
   const [expandedAttendanceIds, setExpandedAttendanceIds] = useState<Record<string, boolean>>({});
   const [exportingDb, setExportingDb] = useState(false);
+  const [restoringLegacy, setRestoringLegacy] = useState(false);
 
   // Multi-mosque attendance Excel export
   const [exportExcelModalOpen, setExportExcelModalOpen] = useState(false);
@@ -347,6 +350,41 @@ function PrimaryAdminOverviewPage() {
     }
   };
 
+  const handleRestoreFromLegacyDatabase = async () => {
+    setRestoringLegacy(true);
+    try {
+      const summary = await restoreFromLegacyDatabaseApi();
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["mosques"] }),
+        qc.invalidateQueries({ queryKey: ["platform-overview"] }),
+        qc.invalidateQueries({ queryKey: ["public-results"] }),
+        qc.invalidateQueries({ queryKey: ["students"] }),
+        qc.invalidateQueries({ queryKey: ["attendance"] }),
+        qc.invalidateQueries({ queryKey: ["staff-accounts"] }),
+      ]);
+      const parts = [
+        summary.mosquesRestored > 0 ? `${summary.mosquesRestored} مسجد` : null,
+        summary.studentsRestored > 0 ? `${summary.studentsRestored} طالب` : null,
+        summary.attendanceRestored > 0 ? `${summary.attendanceRestored} سجل حضور` : null,
+        summary.staffRestored > 0 ? `${summary.staffRestored} حساب معلم/مدير` : null,
+      ].filter(Boolean);
+      if (parts.length > 0) {
+        toast.success(`تمت استعادة البيانات بنجاح: ${parts.join(" · ")}`);
+      } else {
+        toast.success("جميع بيانات القاعدة السابقة موجودة بالفعل في القاعدة الحالية");
+      }
+      if (summary.passwordAccountsSkipped > 0) {
+        toast.info(
+          `توجد ${summary.passwordAccountsSkipped} حسابات بكلمة مرور، يمكنك إعادة إنشائها من صفحة الإدارة لكل مسجد`,
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "تعذّر استعادة البيانات من القاعدة السابقة");
+    } finally {
+      setRestoringLegacy(false);
+    }
+  };
+
   const toggleAttendanceExpand = (mosqueId: string) => {
     setExpandedAttendanceIds((prev) => ({
       ...prev,
@@ -364,6 +402,37 @@ function PrimaryAdminOverviewPage() {
       mosqueLogoUrl={null}
       hideWorkspaceSwitcher
     >
+      {overview && overview.mosques.length === 0 && (
+        <section className="mb-6 rounded-[2rem] border border-primary/45 bg-primary/10 p-6 surface">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <h2 className="font-display flex items-center gap-2 text-2xl text-gradient-gold">
+                <History className="size-6 text-primary" /> استعادة بيانات اليوم من القاعدة السابقة
+              </h2>
+              <p className="text-sm text-foreground/90">
+                يمكنك نقل المساجد التي أُنشئت اليوم (مثل مسجد الكبير ومسجد الغفران ومسجد سعد بن
+                الربيع) مع جميع الطلاب وسجلات الحضور إلى قاعدة البيانات الجديدة بنقرة واحدة.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="gold"
+              size="lg"
+              disabled={restoringLegacy}
+              onClick={() => void handleRestoreFromLegacyDatabase()}
+              className="shrink-0 rounded-xl px-6"
+            >
+              {restoringLegacy ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <History className="size-4" />
+              )}
+              {restoringLegacy ? "جارِ استعادة البيانات..." : "استعادة بيانات اليوم الآن"}
+            </Button>
+          </div>
+        </section>
+      )}
+
       {/* Create Mosque Section */}
       <section className="rounded-[2rem] border border-primary/25 p-6 surface">
         <h2 className="font-display flex items-center gap-2 text-2xl text-foreground">
@@ -504,6 +573,21 @@ function PrimaryAdminOverviewPage() {
             >
               <FileSpreadsheet className="size-4 text-primary" />
               تنزيل تقرير الحضور (Excel)
+            </Button>
+            <Button
+              type="button"
+              variant="glass"
+              size="lg"
+              disabled={restoringLegacy}
+              onClick={() => void handleRestoreFromLegacyDatabase()}
+              className="h-11 gap-2 rounded-xl"
+            >
+              {restoringLegacy ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <History className="size-4 text-primary" />
+              )}
+              استعادة من القاعدة السابقة
             </Button>
           </div>
         </div>
