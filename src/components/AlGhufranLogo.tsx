@@ -47,11 +47,22 @@ function detectBackdrop(img: HTMLImageElement): Backdrop {
     a /= 4;
     if (a < 200) return { kind: "plain" };
     const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-    if (luminance < 0.14) return { kind: "dark" };
+    const chroma = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+    // Neutral near-black → blend away. Tinted dark backdrops (e.g. navy) are matched as a
+    // solid fill instead, since lighten-blending them would leave a visible box.
+    if (luminance < 0.14 && chroma < 0.08) return { kind: "dark" };
     return { kind: "solid", color: `rgb(${Math.round(r)} ${Math.round(g)} ${Math.round(b)})` };
   } catch {
     return { kind: "plain" };
   }
+}
+
+/** The original black-backdrop artwork → its transparent gold version, made for the navy theme. */
+const LEGACY_LOGO = "5803424054936015492_119_8c006c06.jpg";
+const GOLD_LOGO = "/assets/rijal-alfajr-logo-gold.webp";
+
+function upgradeLegacyLogo(src: string | null): string | null {
+  return src && src.split("?")[0]!.endsWith(LEGACY_LOGO) ? GOLD_LOGO : src;
 }
 
 export function AlGhufranLogo({
@@ -70,7 +81,7 @@ export function AlGhufranLogo({
   innerClassName?: string;
 }) {
   const resolvedSize = size ?? (compact ? "md" : "lg");
-  const cleanSrc = src?.trim() || null;
+  const cleanSrc = upgradeLegacyLogo(src?.trim() || null);
   const [imgFailed, setImgFailed] = useState(false);
   const [backdrop, setBackdrop] = useState<Backdrop>({ kind: "plain" });
   const imgRef = useRef<HTMLImageElement>(null);
@@ -91,10 +102,10 @@ export function AlGhufranLogo({
 
   const dimensions =
     resolvedSize === "sm"
-      ? "size-10"
+      ? "size-11"
       : resolvedSize === "md"
-        ? "size-[4.75rem]"
-        : "size-28 md:size-32";
+        ? "size-[5.25rem]"
+        : "size-32 md:size-36";
 
   const showImage = Boolean(cleanSrc) && !imgFailed;
   const solid = showImage && backdrop.kind === "solid" ? backdrop.color : undefined;
@@ -139,7 +150,7 @@ export function AlGhufranLogo({
             className={cn(
               "absolute inset-0 size-full object-contain",
               // Dark backdrops get a touch more breathing room once the black is blended away.
-              backdrop.kind === "dark" ? "p-[8%] mix-blend-lighten" : "p-[7%]",
+              backdrop.kind === "dark" ? "p-[8%] mix-blend-lighten" : "p-[9%]",
               backdrop.kind === "solid" && "p-[4%]",
             )}
           />
