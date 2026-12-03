@@ -206,7 +206,7 @@ export function AppShell({
       <header className="relative mx-auto flex max-w-4xl flex-col items-center px-5 pt-3 text-center">
         <Link to="/" className="group flex flex-col items-center">
           <AlGhufranLogo
-            src={displayMosqueLogo || "/assets/aistudio/5803424054936015492_119_8c006c06.jpg"}
+            src={displayMosqueLogo || "/assets/rijal-alfajr-logo-gold.webp"}
             alt={displayMosqueName ?? "رجال الفجر"}
             compact={compact}
             className="transition-transform duration-500 group-hover:scale-[1.03]"
