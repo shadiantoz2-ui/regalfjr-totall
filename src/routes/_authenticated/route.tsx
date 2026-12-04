@@ -43,14 +43,23 @@ export const Route = createFileRoute("/_authenticated")({
     if (!session.isPrimaryAdmin && session.mosqueId) {
       setActiveMosqueId(session.mosqueId);
     } else if (session.isPrimaryAdmin) {
-      const mosques = await context.queryClient
-        .ensureQueryData(publicMosquesQuery())
-        .catch(() => []);
       const currentActive = getActiveMosqueId();
-      if (currentActive && !mosques.some((m) => m.id === currentActive)) {
-        setActiveMosqueId(mosques[0]?.id ?? null);
-      } else if (!currentActive && mosques[0]) {
-        setActiveMosqueId(mosques[0].id);
+      if (currentActive) {
+        void context.queryClient
+          .ensureQueryData(publicMosquesQuery())
+          .then((mosques) => {
+            if (!mosques.some((m) => m.id === currentActive)) {
+              setActiveMosqueId(mosques[0]?.id ?? null);
+            }
+          })
+          .catch(() => {});
+      } else {
+        const mosques = await context.queryClient
+          .ensureQueryData(publicMosquesQuery())
+          .catch(() => []);
+        if (mosques[0]) {
+          setActiveMosqueId(mosques[0].id);
+        }
       }
     }
 
@@ -139,11 +148,14 @@ function StaffLayout() {
   const qc = useQueryClient();
 
   useEffect(() => {
+    let lastFocusRefreshAt = 0;
     const onFocus = () => {
-      void qc.invalidateQueries({ queryKey: ["attendance"] });
-      void qc.invalidateQueries({ queryKey: ["students"] });
-      void qc.invalidateQueries({ queryKey: ["my-day-recordings"] });
-      void qc.invalidateQueries({ queryKey: ["teacher-entry"] });
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < 45_000) return;
+      lastFocusRefreshAt = now;
+      void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "active" });
+      void qc.invalidateQueries({ queryKey: ["my-day-recordings"], refetchType: "active" });
+      void qc.invalidateQueries({ queryKey: ["teacher-entry"], refetchType: "active" });
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);

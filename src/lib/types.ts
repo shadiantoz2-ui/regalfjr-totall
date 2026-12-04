@@ -70,6 +70,7 @@ export type StaffSessionUser = {
 
 export type StaffAccountView = {
   id: string;
+  uid?: string | null;
   name: string;
   username: string;
   email?: string | null;

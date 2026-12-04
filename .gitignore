@@ -16,6 +16,8 @@ dist-ssr
 .nitro
 *.local
 .data
+.playwright-cli
+.aistudio
 
 # Wrangler / Cloudflare
 .wrangler/

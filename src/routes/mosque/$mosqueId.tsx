@@ -4,7 +4,7 @@ import { ArrowRight, Building2, Lock, Trophy } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api-client";
-import { fetchAuthState, publicMosqueResultsQuery } from "@/lib/data";
+import { fetchSignedInSessionUser, publicMosqueResultsQuery } from "@/lib/data";
 
 export const Route = createFileRoute("/mosque/$mosqueId")({
   head: () => ({
@@ -22,12 +22,12 @@ function MosquePublicResultsPage() {
   const { data, isLoading, error } = useQuery(publicMosqueResultsQuery(mosqueId));
   const authQuery = useQuery({
     queryKey: ["public-auth-check"],
-    queryFn: fetchAuthState,
+    queryFn: fetchSignedInSessionUser,
     retry: false,
     staleTime: 60_000,
   });
 
-  const sessionUser = authQuery.data?.user ?? null;
+  const sessionUser = authQuery.data ?? null;
   const isNotFound = error instanceof ApiError && error.status === 404;
 
   return (

@@ -430,6 +430,61 @@
         }
       },
       "required": ["user_id", "mosque_id", "conversations", "notes", "tool_runs", "updatedAt"]
+    },
+    "LoginAlias": {
+      "title": "LoginAlias",
+      "description": "Maps a normalized staff username to its active Firebase Auth email so admins can update usernames, rotate passwords, and reuse deleted usernames.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "description": "Normalized staff login username"
+        },
+        "authEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+          "description": "Active synthetic Firebase Auth email bound to this username"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Active Firebase Auth UID bound to this username"
+        },
+        "mosqueId": {
+          "type": ["string", "null"],
+          "description": "Assigned mosque ID or null for primary admin"
+        },
+        "isPrimaryAdmin": {
+          "type": "boolean",
+          "description": "True only for the platform primary administrator"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the alias was created or updated"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the administrator who last updated this alias"
+        }
+      },
+      "required": [
+        "username",
+        "authEmail",
+        "uid",
+        "mosqueId",
+        "isPrimaryAdmin",
+        "updatedAt",
+        "updatedByUid"
+      ]
     }
   },
   "firestore": {
@@ -464,6 +519,10 @@
     "/assistant_chats/{chatKey}": {
       "schema": { "$ref": "#/entities/AssistantChat" },
       "description": "Per-admin per-mosque AI assistant conversations and notes"
+    },
+    "/login_aliases/{aliasId}": {
+      "schema": { "$ref": "#/entities/LoginAlias" },
+      "description": "Normalized username lookup aliases mapping to active Firebase Auth credentials"
     }
   }
 }

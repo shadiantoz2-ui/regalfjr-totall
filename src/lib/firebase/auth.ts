@@ -17,6 +17,7 @@ import {
   emailDocKey,
   normalizeEmail,
   resolveStaffProfileForAccount,
+  usernameDocKey,
   validateStaffAccountInput,
 } from "./domain";
 
@@ -49,14 +50,18 @@ export function deriveUsernameFromEmail(email: string): string {
   return local.length >= 2 ? local.slice(0, 48) : normalized;
 }
 
-export function waitForFirebaseUser(): Promise<User | null> {
-  if (typeof window === "undefined") return Promise.resolve(null);
-  if (auth.currentUser) return Promise.resolve(auth.currentUser);
+export async function waitForFirebaseUser(): Promise<User | null> {
+  if (typeof window === "undefined") return null;
+  if (auth.currentUser) return auth.currentUser;
+  if (typeof auth.authStateReady === "function") {
+    await auth.authStateReady();
+    if (auth.currentUser) return auth.currentUser;
+  }
   return new Promise((resolve) => {
     const timer = window.setTimeout(() => {
       unsub();
       resolve(auth.currentUser);
-    }, 5_000);
+    }, 1_500);
     const unsub = onAuthStateChanged(auth, (user) => {
       window.clearTimeout(timer);
       unsub();
@@ -97,16 +102,40 @@ async function readBootstrapDocViaRest(): Promise<{
   };
 }
 
+let cachedBootstrapInitialized = false;
+const MOSQUE_META_CACHE_TTL_MS = 60_000;
+const mosqueMetaCache = new Map<
+  string,
+  { fetchedAt: number; mosqueName: string | null; mosqueLogoUrl: string | null }
+>();
+
+export function primeMosqueMetaCache(
+  mosqueId: string,
+  meta: { mosqueName: string | null; mosqueLogoUrl: string | null },
+): void {
+  if (!mosqueId) return;
+  mosqueMetaCache.set(mosqueId, { fetchedAt: Date.now(), ...meta });
+}
+
+export function clearAuthSessionMetaCache(): void {
+  mosqueMetaCache.clear();
+}
+
 export async function isBootstrapInitialized(): Promise<boolean> {
+  if (cachedBootstrapInitialized) return true;
   try {
     const snap = await getDoc(doc(db, "app_settings", "bootstrap"));
     if (!snap.exists()) return false;
-    return Boolean(snap.data()["initialized"]);
+    const initialized = Boolean(snap.data()["initialized"]);
+    if (initialized) cachedBootstrapInitialized = true;
+    return initialized;
   } catch (err) {
     const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
     if (msg.includes("offline") || msg.includes("unavailable")) {
       const rest = await readBootstrapDocViaRest();
-      return Boolean(rest?.initialized);
+      const initialized = Boolean(rest?.initialized);
+      if (initialized) cachedBootstrapInitialized = true;
+      return initialized;
     }
     throw err;
   }
@@ -128,14 +157,20 @@ async function fetchMosqueMetaForSession(mosqueId: string | null): Promise<{
   mosqueLogoUrl: string | null;
 }> {
   if (!mosqueId) return { mosqueName: null, mosqueLogoUrl: null };
+  const cached = mosqueMetaCache.get(mosqueId);
+  if (cached && Date.now() - cached.fetchedAt < MOSQUE_META_CACHE_TTL_MS) {
+    return { mosqueName: cached.mosqueName, mosqueLogoUrl: cached.mosqueLogoUrl };
+  }
   try {
     const snap = await getDoc(doc(db, "mosques", mosqueId));
     if (!snap.exists()) return { mosqueName: null, mosqueLogoUrl: null };
     const data = snap.data();
-    return {
+    const meta = {
       mosqueName: typeof data["name"] === "string" ? data["name"] : null,
       mosqueLogoUrl: typeof data["logoUrl"] === "string" ? data["logoUrl"] : null,
     };
+    mosqueMetaCache.set(mosqueId, { fetchedAt: Date.now(), ...meta });
+    return meta;
   } catch {
     return { mosqueName: null, mosqueLogoUrl: null };
   }
@@ -228,7 +263,17 @@ export async function registerInitialAdmin(input: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    batch.set(doc(db, "login_aliases", usernameDocKey(validated.username)), {
+      username: validated.username,
+      authEmail: validated.email,
+      uid: cred.user.uid,
+      mosqueId: null,
+      isPrimaryAdmin: true,
+      updatedAt: serverTimestamp(),
+      updatedByUid: cred.user.uid,
+    });
     await batch.commit();
+    cachedBootstrapInitialized = true;
   } catch (err) {
     await cred.user.delete().catch(() => {});
     await firebaseSignOut(auth).catch(() => {});
@@ -249,12 +294,36 @@ export async function registerInitialAdmin(input: {
   };
 }
 
+async function resolveAuthEmailForLogin(rawLogin: string): Promise<string> {
+  const cleanLogin = normalizeEmail(rawLogin);
+  if (!cleanLogin || cleanLogin.includes("@")) {
+    return loginToEmail(cleanLogin);
+  }
+  const aliasKey = usernameDocKey(cleanLogin);
+  if (!aliasKey) {
+    return loginToEmail(cleanLogin);
+  }
+  try {
+    const aliasSnap = await getDoc(doc(db, "login_aliases", aliasKey));
+    if (aliasSnap.exists()) {
+      const authEmail = aliasSnap.data()["authEmail"];
+      if (typeof authEmail === "string" && authEmail.includes("@")) {
+        return normalizeEmail(authEmail);
+      }
+    }
+  } catch {
+    /* fallback to deterministic email */
+  }
+  return loginToEmail(cleanLogin);
+}
+
 export async function signInStaffWithCredentials(
   username: string,
   password: string,
   targetMosqueId?: string,
 ): Promise<StaffSessionUser> {
-  const email = loginToEmail(username);
+  const cleanLogin = normalizeEmail(username);
+  const email = await resolveAuthEmailForLogin(cleanLogin);
   let cred;
   try {
     cred = await signInWithEmailAndPassword(auth, email, password);
@@ -269,6 +338,10 @@ export async function signInStaffWithCredentials(
   if (resolved.status !== "authorized") {
     await firebaseSignOut(auth).catch(() => {});
     throw new Error(resolved.message ?? "هذا الحساب غير مصرح له بالدخول");
+  }
+  if (!cleanLogin.includes("@") && normalizeEmail(resolved.user.username) !== cleanLogin) {
+    await firebaseSignOut(auth).catch(() => {});
+    throw new Error("اسم المستخدم أو كلمة المرور غير صحيحة");
   }
   return resolved.user;
 }
@@ -289,6 +362,7 @@ export async function createManagedStaffAuthUser(input: {
 }
 
 export async function signOutFirebase(): Promise<void> {
+  clearAuthSessionMetaCache();
   await firebaseSignOut(auth);
 }
 
@@ -362,20 +436,27 @@ export async function resolveAndSyncStaffSession(
   };
 }
 
+export async function fetchSignedInUserSession(): Promise<StaffSessionUser | null> {
+  const currentUser = await waitForFirebaseUser();
+  if (!currentUser) return null;
+  const resolved = await resolveAndSyncStaffSession(currentUser);
+  return resolved.status === "authorized" ? resolved.user : null;
+}
+
 export async function fetchFirebaseAuthState(): Promise<{
   needsSetup: boolean;
   user: StaffSessionUser | null;
 }> {
-  const [needsSetup, currentUser] = await Promise.all([
-    isBootstrapInitialized().then((initialized) => !initialized),
-    waitForFirebaseUser(),
-  ]);
+  const currentUser = await waitForFirebaseUser();
   if (!currentUser) {
-    return { needsSetup, user: null };
+    const initialized = await isBootstrapInitialized();
+    return { needsSetup: !initialized, user: null };
   }
   const resolved = await resolveAndSyncStaffSession(currentUser);
-  if (resolved.status !== "authorized") {
-    return { needsSetup, user: null };
+  if (resolved.status === "authorized") {
+    cachedBootstrapInitialized = true;
+    return { needsSetup: false, user: resolved.user };
   }
-  return { needsSetup, user: resolved.user };
+  const initialized = await isBootstrapInitialized();
+  return { needsSetup: !initialized, user: null };
 }

@@ -81,8 +81,8 @@ export const Route = createFileRoute("/_authenticated/students")({
   }),
   loader: ({ context }) => {
     const mId = getActiveMosqueId() ?? context.mosqueId;
-    if (!mId || context.role !== "admin") return Promise.resolve([]);
-    return context.queryClient.ensureQueryData(studentsQuery(mId));
+    if (!mId || context.role !== "admin") return;
+    void context.queryClient.prefetchQuery(studentsQuery(mId));
   },
   component: StudentsPage,
 });

@@ -1,0 +1,9 @@
+#!include:.gitignore
+.git
+.gitignore
+.gcloudignore
+.github
+.aistudio
+.lovable
+.playwright-cli
+*.log

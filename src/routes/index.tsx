@@ -7,7 +7,7 @@ import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { normalizeName } from "@/lib/arabic";
-import { fetchAuthState, publicMosquesQuery } from "@/lib/data";
+import { fetchSignedInSessionUser, publicMosquesQuery } from "@/lib/data";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -31,12 +31,12 @@ function MosqueDirectoryPage() {
   const mosquesQuery = useQuery(publicMosquesQuery());
   const authQuery = useQuery({
     queryKey: ["public-auth-check"],
-    queryFn: fetchAuthState,
+    queryFn: fetchSignedInSessionUser,
     retry: false,
     staleTime: 60_000,
   });
 
-  const sessionUser = authQuery.data?.user ?? null;
+  const sessionUser = authQuery.data ?? null;
   const mosques = useMemo(() => mosquesQuery.data ?? [], [mosquesQuery.data]);
   const filtered = useMemo(() => {
     const q = normalizeName(search);

@@ -243,6 +243,39 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidLoginAlias(data, aliasId) {
+      return data.keys().hasAll([
+          'username',
+          'authEmail',
+          'uid',
+          'mosqueId',
+          'isPrimaryAdmin',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'username',
+          'authEmail',
+          'uid',
+          'mosqueId',
+          'isPrimaryAdmin',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 64
+        && aliasId == emailDocKey(data.username)
+        && data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 150
+        && data.authEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.isPrimaryAdmin is bool
+        && (
+          (data.isPrimaryAdmin == true && data.mosqueId == null)
+          || (data.isPrimaryAdmin == false && data.mosqueId is string && isValidId(data.mosqueId))
+        )
+        && data.updatedAt is timestamp
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128;
+    }
+
     function isValidStudent(data, mosqueId) {
       return data.keys().hasAll(['mosqueId', 'full_name', 'normalized_name', 'createdAt', 'updatedAt', 'createdByUid'])
         && data.keys().hasOnly(['mosqueId', 'full_name', 'normalized_name', 'createdAt', 'updatedAt', 'createdByUid'])
@@ -336,6 +369,85 @@ service cloud.firestore {
         && isValidBootstrapConfig(incoming())
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // Normalized username aliases mapping to active Firebase Auth credentials
+    match /login_aliases/{aliasId} {
+      allow get: if isValidId(aliasId);
+      allow list: if false;
+      allow create: if isValidId(aliasId)
+        && isSignedInUser()
+        && isValidLoginAlias(incoming(), aliasId)
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isInitialAdminBootstrap()
+            && incoming().isPrimaryAdmin == true
+            && incoming().uid == request.auth.uid
+            && incoming().authEmail == callerEmail()
+          )
+          || (
+            incoming().isPrimaryAdmin == false
+            && incoming().mosqueId is string
+            && mosqueExists(incoming().mosqueId)
+            && existsAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid))
+            && getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.mosqueId == incoming().mosqueId
+            && getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.username == incoming().username
+            && getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.email == incoming().authEmail
+            && getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.isPrimaryAdmin == false
+            && (
+              isPrimaryAdmin()
+              || (
+                isMosqueAdmin(incoming().mosqueId)
+                && (
+                  !exists(/databases/$(database)/documents/staff_profiles/$(incoming().uid))
+                  || get(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.role == 'teacher'
+                )
+              )
+            )
+          )
+        );
+      allow update: if isValidId(aliasId)
+        && isSignedInUser()
+        && isValidLoginAlias(incoming(), aliasId)
+        && existing().isPrimaryAdmin == false
+        && incoming().isPrimaryAdmin == false
+        && incoming().mosqueId is string
+        && incoming().mosqueId == existing().mosqueId
+        && mosqueExists(incoming().mosqueId)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'authEmail', 'uid', 'updatedAt', 'updatedByUid'])
+        && existsAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid))
+        && getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.mosqueId == incoming().mosqueId
+        && getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.username == incoming().username
+        && getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.email == incoming().authEmail
+        && getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.isPrimaryAdmin == false
+        && (
+          isPrimaryAdmin()
+          || (
+            isMosqueAdmin(existing().mosqueId)
+            && (
+              !exists(/databases/$(database)/documents/staff_profiles/$(existing().uid))
+              || get(/databases/$(database)/documents/staff_profiles/$(existing().uid)).data.role == 'teacher'
+            )
+            && getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.role == 'teacher'
+          )
+        );
+      allow delete: if isValidId(aliasId)
+        && isSignedInUser()
+        && existing().isPrimaryAdmin == false
+        && existing().uid != request.auth.uid
+        && (
+          isPrimaryAdmin()
+          || (
+            existing().mosqueId is string
+            && isMosqueAdmin(existing().mosqueId)
+            && (
+              !exists(/databases/$(database)/documents/staff_profiles/$(existing().uid))
+              || get(/databases/$(database)/documents/staff_profiles/$(existing().uid)).data.role == 'teacher'
+            )
+          )
+        );
     }
 
     // Mosques root collection: public metadata readable by all; created/deleted only by primary admin.
@@ -502,28 +614,38 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(accountId)
+        && isSignedInUser()
         && isValidStaffAccount(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().createdByUid == existing().createdByUid
         && incoming().email == existing().email
-        && incoming().username == existing().username
         && incoming().isPrimaryAdmin == existing().isPrimaryAdmin
         && incoming().mosqueId == existing().mosqueId
-        && incoming().updatedAt == request.time
-        && (
-          isPrimaryAdmin()
-          || (existing().mosqueId is string && isMosqueAdmin(existing().mosqueId) && existing().isPrimaryAdmin == false)
-        )
         && incoming().uid == existing().uid
-        && (!isPrimaryBootstrapAdmin(existing().uid) || incoming().role == 'admin')
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'status', 'updatedAt']);
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'role', 'status', 'updatedAt'])
+        && (
+          (
+            isPrimaryAdmin()
+            && (!isPrimaryBootstrapAdmin(existing().uid) || (incoming().role == 'admin' && incoming().username == existing().username))
+            && (existing().isPrimaryAdmin == false || (existing().uid == request.auth.uid && incoming().role == 'admin' && incoming().username == existing().username))
+          )
+          || (
+            existing().isPrimaryAdmin == false
+            && existing().role == 'teacher'
+            && incoming().role == 'teacher'
+            && existing().mosqueId is string
+            && isMosqueAdmin(existing().mosqueId)
+          )
+        );
       allow delete: if isValidId(accountId)
+        && isSignedInUser()
         && existing().uid != request.auth.uid
         && existing().isPrimaryAdmin == false
         && !isPrimaryBootstrapAdmin(existing().uid)
         && (
           isPrimaryAdmin()
-          || (existing().mosqueId is string && isMosqueAdmin(existing().mosqueId))
+          || (existing().role == 'teacher' && existing().mosqueId is string && isMosqueAdmin(existing().mosqueId))
         );
     }
 
@@ -570,27 +692,37 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(userId)
+        && isSignedInUser()
         && isValidStaffProfile(incoming(), userId)
         && incoming().createdAt == existing().createdAt
         && incoming().uid == existing().uid
         && incoming().email == existing().email
-        && incoming().username == existing().username
         && incoming().isPrimaryAdmin == existing().isPrimaryAdmin
         && incoming().mosqueId == existing().mosqueId
         && incoming().updatedAt == request.time
-        && (!isPrimaryBootstrapAdmin(userId) || incoming().role == 'admin')
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'updatedAt'])
+        && (!isPrimaryBootstrapAdmin(userId) || (incoming().role == 'admin' && incoming().username == existing().username))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'role', 'updatedAt'])
         && (
-          isPrimaryAdmin()
-          || (existing().mosqueId is string && isMosqueAdmin(existing().mosqueId) && existing().isPrimaryAdmin == false)
+          (
+            isPrimaryAdmin()
+            && (existing().isPrimaryAdmin == false || (userId == request.auth.uid && incoming().role == 'admin' && incoming().username == existing().username))
+          )
+          || (
+            existing().isPrimaryAdmin == false
+            && existing().role == 'teacher'
+            && incoming().role == 'teacher'
+            && existing().mosqueId is string
+            && isMosqueAdmin(existing().mosqueId)
+          )
         );
       allow delete: if isValidId(userId)
+        && isSignedInUser()
         && userId != request.auth.uid
         && existing().isPrimaryAdmin == false
         && !isPrimaryBootstrapAdmin(userId)
         && (
           isPrimaryAdmin()
-          || (existing().mosqueId is string && isMosqueAdmin(existing().mosqueId))
+          || (existing().role == 'teacher' && existing().mosqueId is string && isMosqueAdmin(existing().mosqueId))
         );
     }
 
@@ -610,8 +742,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(chatKey)
         && isSignedInUser()
-        && existing().user_id == request.auth.uid
-        && isMosqueAdmin(existing().mosque_id);
+        && (
+          isPrimaryAdmin()
+          || (existing().user_id == request.auth.uid && isMosqueAdmin(existing().mosque_id))
+        );
     }
   }
 }

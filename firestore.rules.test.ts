@@ -5,10 +5,13 @@ import { resolve } from "node:path";
 import {
   assistantChatDocId,
   attendanceDocId,
+  canDeleteStaffAccount,
+  canEditStaffAccount,
   emailDocKey,
   resolveRoleForAccount,
   resolveStaffProfileForAccount,
   STAFF_LIMITS,
+  usernameDocKey,
   validateMosqueInput,
   validateStaffAccountInput,
 } from "./src/lib/firebase/domain.ts";
@@ -44,6 +47,7 @@ test("blocks privilege escalation and ghost fields across all multi-mosque entit
     "isValidStaffAccount",
     "isValidStaffProfile",
     "isValidBootstrapConfig",
+    "isValidLoginAlias",
     "isValidStudent",
     "isValidAttendance",
     "isValidPublicResults",
@@ -62,6 +66,59 @@ test("protects primary admin and current admin from self-deletion or demotion", 
   assert.ok(rules.includes("existing().uid != request.auth.uid"));
   assert.ok(rules.includes("userId != request.auth.uid"));
   assert.ok(rules.includes("existing().isPrimaryAdmin == false"));
+});
+
+test("enforces login_aliases atomicity, blocks alias listing, and restricts sub-admins to teacher edits/deletes", () => {
+  const aliasBlock =
+    rules.match(/match \/login_aliases\/\{aliasId\} \{[\s\S]*?\n {4}\}/)?.[0] ?? "";
+  assert.ok(aliasBlock.includes("allow get: if isValidId(aliasId);"));
+  assert.ok(aliasBlock.includes("allow list: if false;"));
+  assert.ok(aliasBlock.includes("isValidLoginAlias(incoming(), aliasId)"));
+  assert.ok(
+    aliasBlock.includes(
+      "getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.email == incoming().authEmail",
+    ),
+  );
+  assert.ok(
+    aliasBlock.includes(
+      "getAfter(/databases/$(database)/documents/staff_profiles/$(incoming().uid)).data.role == 'teacher'",
+    ),
+  );
+
+  const staffAccountBlock =
+    rules.match(/match \/staff_accounts\/\{accountId\} \{[\s\S]*?\n {4}\}/)?.[0] ?? "";
+  assert.ok(
+    staffAccountBlock.includes(
+      "affectedKeys().hasOnly(['name', 'username', 'role', 'status', 'updatedAt'])",
+    ),
+  );
+  assert.ok(
+    staffAccountBlock.includes(
+      "existing().role == 'teacher'\n            && incoming().role == 'teacher'",
+    ),
+  );
+  assert.ok(
+    staffAccountBlock.includes("existing().role == 'teacher' && existing().mosqueId is string"),
+  );
+
+  const staffProfileBlock =
+    rules.match(/match \/staff_profiles\/\{userId\} \{[\s\S]*?\n {4}\}/)?.[0] ?? "";
+  assert.ok(
+    staffProfileBlock.includes("affectedKeys().hasOnly(['name', 'username', 'role', 'updatedAt'])"),
+  );
+  assert.ok(
+    staffProfileBlock.includes(
+      "existing().role == 'teacher'\n            && incoming().role == 'teacher'",
+    ),
+  );
+  assert.ok(
+    staffProfileBlock.includes("existing().role == 'teacher' && existing().mosqueId is string"),
+  );
+
+  const chatBlock =
+    rules.match(/match \/assistant_chats\/\{chatKey\} \{[\s\S]*?\n {4}\}/)?.[0] ?? "";
+  assert.ok(chatBlock.includes("allow delete:"));
+  assert.ok(chatBlock.includes("isPrimaryAdmin()"));
 });
 
 test("scopes mosque staff, students, attendance, and teacher entry strictly by mosqueId", () => {
@@ -134,6 +191,7 @@ test("keeps firebase-blueprint.json multi-mosque collections aligned with firest
     "/staff_profiles/{userId}",
     "/app_settings/{settingId}",
     "/assistant_chats/{chatKey}",
+    "/login_aliases/{aliasId}",
   ]) {
     assert.ok(paths.includes(expected), `missing blueprint path ${expected}`);
   }
@@ -146,16 +204,70 @@ test("keeps firebase-blueprint.json multi-mosque collections aligned with firest
     "StaffProfile",
     "BootstrapConfig",
     "AssistantChat",
+    "LoginAlias",
   ]) {
     assert.ok(Boolean(blueprint.entities[entity]), `missing blueprint entity ${entity}`);
   }
 });
 
-test("pure domain helpers enforce Firestore ID safety, mosque validation, and RBAC boundaries", () => {
+test("pure domain helpers enforce Firestore ID safety, mosque validation, and staff edit/delete hierarchy", () => {
   assert.equal(emailDocKey("Teacher.One@rijal-alfajr.app "), "teacher_one_rijal_alfajr_app");
+  assert.equal(usernameDocKey("Teacher.One "), "teacher_one");
   assert.match(attendanceDocId("2026-11-24", "stu_1"), STAFF_LIMITS.ID_PATTERN);
   assert.match(assistantChatDocId("uid_1", "mosque_1"), STAFF_LIMITS.ID_PATTERN);
   assert.equal(assistantChatDocId("uid_1", "mosque_1"), "uid_1_mosque_1");
+
+  const primaryAdmin = {
+    uid: "u_primary",
+    role: "admin" as const,
+    isPrimaryAdmin: true,
+    mosqueId: null,
+  };
+  const subAdminA = {
+    uid: "u_sub_a",
+    role: "admin" as const,
+    isPrimaryAdmin: false,
+    mosqueId: "mosque_a",
+  };
+  const otherSubAdminA = {
+    uid: "u_sub_a2",
+    role: "admin" as const,
+    isPrimaryAdmin: false,
+    mosqueId: "mosque_a",
+  };
+  const teacherA = {
+    uid: "u_teacher_a",
+    role: "teacher" as const,
+    isPrimaryAdmin: false,
+    mosqueId: "mosque_a",
+  };
+  const teacherB = {
+    uid: "u_teacher_b",
+    role: "teacher" as const,
+    isPrimaryAdmin: false,
+    mosqueId: "mosque_b",
+  };
+
+  // Primary admin can edit teachers and sub-admins (and self name), delete teachers and sub-admins (not primary/self)
+  assert.equal(canEditStaffAccount(primaryAdmin, teacherA), true);
+  assert.equal(canEditStaffAccount(primaryAdmin, subAdminA), true);
+  assert.equal(canEditStaffAccount(primaryAdmin, primaryAdmin), true);
+  assert.equal(canDeleteStaffAccount(primaryAdmin, teacherA), true);
+  assert.equal(canDeleteStaffAccount(primaryAdmin, subAdminA), true);
+  assert.equal(canDeleteStaffAccount(primaryAdmin, primaryAdmin), false);
+
+  // Sub-admin can edit/delete teachers in same mosque ONLY (cannot edit/delete sub-admins, primary, or other mosques)
+  assert.equal(canEditStaffAccount(subAdminA, teacherA), true);
+  assert.equal(canEditStaffAccount(subAdminA, otherSubAdminA), false);
+  assert.equal(canEditStaffAccount(subAdminA, subAdminA), false);
+  assert.equal(canEditStaffAccount(subAdminA, primaryAdmin), false);
+  assert.equal(canEditStaffAccount(subAdminA, teacherB), false);
+
+  assert.equal(canDeleteStaffAccount(subAdminA, teacherA), true);
+  assert.equal(canDeleteStaffAccount(subAdminA, otherSubAdminA), false);
+  assert.equal(canDeleteStaffAccount(subAdminA, subAdminA), false);
+  assert.equal(canDeleteStaffAccount(subAdminA, primaryAdmin), false);
+  assert.equal(canDeleteStaffAccount(subAdminA, teacherB), false);
 
   assert.equal(
     resolveRoleForAccount("u1", "admin@rijal-alfajr.app", {

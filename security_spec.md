@@ -6,11 +6,13 @@
    - Every mosque has an isolated data space under `/mosques/{mosqueId}` (`students`, `attendance`, `public_results`).
    - Only the **Primary Admin** (`isPrimaryAdmin == true` in `staff_profiles/{uid}`) can create, rename/update logo, or delete `/mosques/{mosqueId}`, and can access cross-mosque overviews and staff/student/attendance across all mosques.
    - **Mosque Admins** and **Teachers** are strictly bound to a single `mosqueId` in `staff_profiles/{uid}`. Cross-mosque reads or writes are denied (`PERMISSION_DENIED`).
-   - **Mosque Admins** can manage staff (`admin` / `teacher` within their own `mosqueId` only), manage students/attendance within their `mosqueId`, and toggle `resultsPublic` and `teacherEntryEnabled` on their own `/mosques/{mosqueId}` doc (cannot modify `name`, `slug`, `logoUrl`).
+   - **Mosque Admins (Sub-Admins)** can manage staff creation within their own `mosqueId` only, edit or delete **teacher** accounts (`role == 'teacher'`) inside their `mosqueId` (including updating name, username, and password credentials), manage students/attendance within their `mosqueId`, and toggle `resultsPublic` and `teacherEntryEnabled` on their own `/mosques/{mosqueId}` doc (cannot modify `name`, `slug`, `logoUrl`, and cannot edit, demote, or delete other sub-admins or promote teachers to admin).
+   - **Primary Admin** can edit any non-primary teacher or sub-admin (name, username, password, role) across mosques and delete any non-primary teacher or sub-admin completely across `staff_accounts`, `staff_profiles`, `login_aliases`, and `assistant_chats`.
 2. **Identity & Privilege Escalation Prevention**:
    - One-time atomic bootstrap: `/app_settings/bootstrap` can only be created when it does not already exist, and sets `adminUid == request.auth.uid`.
-   - Self-claiming `staff_profiles/{uid}` is impossible unless either performing the one-time atomic bootstrap OR activating a pre-invited `pending` `staff_accounts/{emailDocKey(callerEmail())}` document where `request.auth.token.email_verified == true` and the exact `role`, `mosqueId`, and `isPrimaryAdmin == false` match the invite.
-   - A mosque admin can NEVER create a staff account with `isPrimaryAdmin == true` or for a different `mosqueId`, nor modify/delete the primary admin or themselves.
+   - `/login_aliases/{aliasId}` maps normalized usernames to active Firebase Auth credentials; `allow list: if false` prevents username enumeration, while writes strictly bind via `getAfter(/staff_profiles/{uid})` and respect primary vs sub-admin (`teacher` only) authority.
+   - Self-claiming `staff_profiles/{uid}` is impossible outside one-time atomic bootstrap.
+   - A mosque admin can NEVER create a staff account with `isPrimaryAdmin == true` or for a different `mosqueId`, nor modify/delete the primary admin, other sub-admins, or themselves.
    - `staff_accounts` contains PII (`email`); teachers can only `get` their own email-keyed account and can never `list` `staff_accounts`.
 3. **Relational & Referential Integrity + Teacher Entry Lock**:
    - Creating an attendance record `/mosques/{mosqueId}/attendance/{id}` requires `studentExistsAfter(mosqueId, student_id)` (`exists` or `existsAfter` in the same atomic batch), `attended_on + '_' + student_id == id`, `recorded_by_uid == request.auth.uid`, and `mosqueId` match.

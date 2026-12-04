@@ -83,6 +83,7 @@ function AdminPage() {
     role,
     userName,
     uid: currentUserUid,
+    email: currentUserEmail,
     isPrimaryAdmin,
     mosqueId: contextMosqueId,
     mosqueName,
@@ -123,6 +124,9 @@ function AdminPage() {
   // Edit dialog state
   const [editingAccount, setEditingAccount] = useState<StaffAccountView | null>(null);
   const [editName, setEditName] = useState("");
+  const [editUsername, setEditUsername] = useState("");
+  const [editPassword, setEditPassword] = useState("");
+  const [showEditPassword, setShowEditPassword] = useState(false);
   const [editRole, setEditRole] = useState<StaffRole>("teacher");
   const [editError, setEditError] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
@@ -231,20 +235,57 @@ function AdminPage() {
   const openEditDialog = (account: StaffAccountView) => {
     setEditingAccount(account);
     setEditName(account.name);
+    setEditUsername(account.username);
+    setEditPassword("");
+    setShowEditPassword(false);
     setEditRole(account.role);
     setEditError("");
   };
+
+  const isCurrentUserAccount = (account: StaffAccountView | null | undefined) => {
+    if (!account) return false;
+    if (currentUserUid && (account.uid === currentUserUid || account.id === currentUserUid)) {
+      return true;
+    }
+    if (
+      currentUserEmail &&
+      account.email &&
+      account.email.toLowerCase() === currentUserEmail.toLowerCase()
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const canEditCredentials =
+    Boolean(editingAccount) &&
+    !editingAccount?.isPrimaryAdmin &&
+    (isPrimaryAdmin || editingAccount?.role === "teacher");
+
+  const canChangeEditingRole =
+    isPrimaryAdmin &&
+    Boolean(editingAccount) &&
+    !editingAccount?.isPrimaryAdmin &&
+    !isCurrentUserAccount(editingAccount);
 
   const submitEditDialog = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingAccount) return;
     setEditError("");
 
+    const targetUsername = canEditCredentials ? editUsername.trim() : editingAccount.username;
+    const hasNewPassword = canEditCredentials && editPassword.length > 0;
+    if (hasNewPassword && !editPassword.trim()) {
+      setEditError("كلمة المرور يجب أن تكون 6 أحرف على الأقل");
+      return;
+    }
+
     const check = validateStaffAccountInput({
       name: editName,
-      username: editingAccount.email || editingAccount.username,
-      role: editRole,
-      requirePassword: false,
+      username: targetUsername,
+      ...(hasNewPassword ? { password: editPassword } : {}),
+      role: canChangeEditingRole ? editRole : editingAccount.role,
+      requirePassword: hasNewPassword,
     });
     if (!check.ok) {
       setEditError(check.error);
@@ -255,13 +296,19 @@ function AdminPage() {
     try {
       const updated = await updateStaffAccountApi(editingAccount.id, {
         name: editName,
-        role: editRole,
+        ...(canEditCredentials
+          ? {
+              username: check.username,
+              ...(hasNewPassword ? { password: editPassword } : {}),
+            }
+          : {}),
+        ...(canChangeEditingRole ? { role: editRole } : {}),
       });
-      if (editingAccount.id === currentUserUid) {
+      if (isCurrentUserAccount(editingAccount)) {
         qc.setQueryData(["staff-session"], {
-          uid: updated.id,
+          uid: currentUserUid,
           username: updated.username,
-          email: updated.email ?? null,
+          email: updated.email ?? currentUserEmail ?? null,
           firebaseLinked: updated.firebaseLinked ?? false,
           role: updated.role,
           userName: updated.name,
@@ -274,6 +321,7 @@ function AdminPage() {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["staff-accounts"] }),
         qc.invalidateQueries({ queryKey: ["platform-overview"] }),
+        qc.invalidateQueries({ queryKey: ["teacher-day-recordings"] }),
       ]);
       toast.success("تم تحديث بيانات الحساب");
       setEditingAccount(null);
@@ -294,7 +342,10 @@ function AdminPage() {
           ? `تمت ترقية ${account.name} إلى مدير`
           : `تم تحويل ${account.name} إلى معلم`,
       );
-      await qc.invalidateQueries({ queryKey: ["staff-accounts"] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["staff-accounts"] }),
+        qc.invalidateQueries({ queryKey: ["platform-overview"] }),
+      ]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "تعذّر تعديل الصلاحية");
     } finally {
@@ -306,9 +357,12 @@ function AdminPage() {
     setUpdatingId(account.id);
     try {
       await deleteStaffAccountApi(account.id);
-      toast.success("تم حذف الحساب");
+      toast.success("تم حذف الحساب من قاعدة البيانات بنجاح");
       setConfirmDeleteAccount(null);
-      await qc.invalidateQueries({ queryKey: ["staff-accounts"] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["staff-accounts"] }),
+        qc.invalidateQueries({ queryKey: ["platform-overview"] }),
+      ]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "تعذّر حذف الحساب");
     } finally {
@@ -341,11 +395,6 @@ function AdminPage() {
       setDownloadingTeacher(false);
     }
   };
-
-  const canChangeEditingRole =
-    Boolean(editingAccount) &&
-    !editingAccount?.isPrimaryAdmin &&
-    editingAccount?.id !== currentUserUid;
 
   return (
     <AppShell
@@ -639,8 +688,8 @@ function AdminPage() {
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              اضغط على اسم المعلم لعرض الطلاب الذين سجّلهم، أو استخدم التعديل لتغيير الاسم أو كلمة
-              المرور
+              اضغط على اسم المعلم لعرض الطلاب الذين سجّلهم، أو استخدم التعديل لتغيير الاسم أو اسم
+              المستخدم أو كلمة المرور
             </p>
             {staffQuery.isLoading ? (
               <div className="mt-4 h-16 animate-pulse rounded-2xl bg-secondary/40" />
@@ -701,17 +750,19 @@ function AdminPage() {
                     >
                       <Pencil className="size-4" />
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      disabled={updatingId === t.id}
-                      aria-label={`ترقية ${t.name} إلى مدير`}
-                      title="ترقية إلى مدير"
-                      className="text-muted-foreground hover:text-primary"
-                      onClick={() => void toggleAccountRole(t)}
-                    >
-                      <ArrowLeftRight className="size-4" />
-                    </Button>
+                    {isPrimaryAdmin && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        disabled={updatingId === t.id}
+                        aria-label={`ترقية ${t.name} إلى مدير`}
+                        title="ترقية إلى مدير"
+                        className="text-muted-foreground hover:text-primary"
+                        onClick={() => void toggleAccountRole(t)}
+                      >
+                        <ArrowLeftRight className="size-4" />
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon"
@@ -737,6 +788,11 @@ function AdminPage() {
                 {admins.length}
               </span>
             </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {isPrimaryAdmin
+                ? "يمكن للمدير الأساسي تعديل الاسم واسم المستخدم وكلمة المرور للمدراء الفرعيين أو حذفهم"
+                : "قائمة مديري المسجد؛ تعديل حسابات المدراء الفرعيين متاح للمدير الأساسي فقط"}
+            </p>
             {staffQuery.isLoading ? (
               <div className="mt-4 h-16 animate-pulse rounded-2xl bg-secondary/40" />
             ) : !admins.length ? (
@@ -744,7 +800,7 @@ function AdminPage() {
             ) : (
               <ul className="mt-4 divide-y divide-border">
                 {admins.map((a) => {
-                  const isSelf = Boolean(currentUserUid && a.id === currentUserUid);
+                  const isSelf = isCurrentUserAccount(a);
                   return (
                     <li key={a.id} className="flex flex-wrap items-center gap-1.5 py-3">
                       <button
@@ -784,18 +840,20 @@ function AdminPage() {
                           عرض السجل
                         </span>
                       </button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        disabled={updatingId === a.id}
-                        aria-label={`تعديل حساب ${a.name}`}
-                        title="تعديل بيانات الحساب"
-                        className="text-muted-foreground hover:text-primary"
-                        onClick={() => openEditDialog(a)}
-                      >
-                        <Pencil className="size-4" />
-                      </Button>
-                      {!a.isPrimaryAdmin && !isSelf && (
+                      {((isPrimaryAdmin && !a.isPrimaryAdmin) || (a.isPrimaryAdmin && isSelf)) && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          disabled={updatingId === a.id}
+                          aria-label={`تعديل حساب ${a.name}`}
+                          title="تعديل بيانات الحساب"
+                          className="text-muted-foreground hover:text-primary"
+                          onClick={() => openEditDialog(a)}
+                        >
+                          <Pencil className="size-4" />
+                        </Button>
+                      )}
+                      {isPrimaryAdmin && !a.isPrimaryAdmin && !isSelf && (
                         <>
                           <Button
                             variant="ghost"
@@ -864,6 +922,60 @@ function AdminPage() {
                     required
                   />
                 </div>
+
+                {canEditCredentials && (
+                  <>
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="edit-staff-username" className="text-muted-foreground">
+                        اسم المستخدم (للدخول)
+                      </Label>
+                      <Input
+                        id="edit-staff-username"
+                        value={editUsername}
+                        onChange={(e) => setEditUsername(e.target.value)}
+                        dir="ltr"
+                        autoComplete="off"
+                        className="h-11 rounded-xl bg-background/40"
+                        required
+                      />
+                      <span className="text-[11px] text-muted-foreground">
+                        حروف إنجليزية أو أرقام أو (. _ -) بدون مسافات
+                      </span>
+                    </div>
+
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="edit-staff-password" className="text-muted-foreground">
+                        كلمة المرور الجديدة (اختياري — اتركها فارغة للإبقاء على الحالية)
+                      </Label>
+                      <div className="relative" dir="ltr">
+                        <Input
+                          id="edit-staff-password"
+                          type={showEditPassword ? "text" : "password"}
+                          value={editPassword}
+                          onChange={(e) => setEditPassword(e.target.value)}
+                          placeholder="••••••"
+                          autoComplete="new-password"
+                          minLength={
+                            editPassword.length > 0 ? STAFF_LIMITS.PASSWORD_MIN : undefined
+                          }
+                          className="h-11 rounded-xl bg-background/40 pe-11"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowEditPassword((v) => !v)}
+                          aria-label={showEditPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                          className="absolute inset-y-0 end-0 grid w-11 place-items-center text-muted-foreground hover:text-foreground"
+                        >
+                          {showEditPassword ? (
+                            <EyeOff className="size-4" />
+                          ) : (
+                            <Eye className="size-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 {canChangeEditingRole && (
                   <div className="grid gap-1.5">
@@ -1024,11 +1136,11 @@ function AdminPage() {
               <AlertDialogHeader className="text-right sm:text-right">
                 <AlertDialogTitle>حذف حساب {confirmDeleteAccount?.name}؟</AlertDialogTitle>
                 <AlertDialogDescription>
-                  سيتم إلغاء صلاحية الدخول للحساب{" "}
+                  سيتم حذف حساب{" "}
                   <span dir="ltr" className="font-medium text-foreground">
                     {confirmDeleteAccount?.username}
                   </span>{" "}
-                  فوراً.
+                  وبياناته من قاعدة البيانات وإلغاء صلاحية الدخول فوراً.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter className="gap-2">

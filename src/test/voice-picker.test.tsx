@@ -16,6 +16,7 @@ const transcribeMocks = vi.hoisted(() => ({
 
 const recordMocks = vi.hoisted(() => ({
   recordWav: vi.fn(),
+  queryMicPermissionState: vi.fn<() => Promise<PermissionState | "unknown">>(),
 }));
 
 vi.mock("@/lib/transcribe-client", () => transcribeMocks);
@@ -59,6 +60,11 @@ describe("VoiceNamePicker", () => {
     FakeSpeechRecognition.lastInstance = null;
     transcribeMocks.isServerTranscriptionConfigured.mockResolvedValue(false);
     transcribeMocks.isServerTranscriptionCoolingDown.mockReturnValue(false);
+    recordMocks.queryMicPermissionState.mockResolvedValue("unknown");
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn() },
+    });
     (
       window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }
     ).SpeechRecognition = undefined;
@@ -299,5 +305,69 @@ describe("VoiceNamePicker", () => {
     // Clicking on the Done button returns to idle
     fireEvent.click(screen.getByRole("button", { name: /تم —/ }));
     expect(screen.getByRole("button", { name: "ابدأ التسجيل" })).toBeInTheDocument();
+  });
+
+  it("auto-falls back to WAV recording when SpeechRecognition emits not-allowed despite granted mic permission", async () => {
+    recordMocks.queryMicPermissionState.mockResolvedValue("granted");
+    transcribeMocks.isServerTranscriptionConfigured.mockResolvedValue(true);
+    transcribeMocks.isServerTranscriptionCoolingDown.mockReturnValue(false);
+    const stopMock = vi
+      .fn()
+      .mockResolvedValue(new File([new Uint8Array(2048)], "name.wav", { type: "audio/wav" }));
+    recordMocks.recordWav.mockResolvedValue({
+      stop: stopMock,
+      cancel: vi.fn(),
+      level: () => 0.25,
+    });
+    transcribeMocks.transcribeAudio.mockResolvedValue("خالد سعد القحطاني");
+
+    render(<VoiceNamePicker students={mockStudents} onConfirm={vi.fn()} onRegister={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "ابدأ التسجيل" }));
+    const rec = FakeSpeechRecognition.lastInstance;
+    rec?.onerror?.({ error: "not-allowed" });
+    rec?.onend?.();
+
+    await waitFor(() => expect(recordMocks.recordWav).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: "إيقاف التسجيل" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "إيقاف التسجيل" }));
+    await waitFor(() => {
+      expect(screen.getByText("خالد سعد القحطاني")).toBeInTheDocument();
+    });
+  });
+
+  it("reports accurate message when mic permission is already granted but browser speech fails without server", async () => {
+    recordMocks.queryMicPermissionState.mockResolvedValue("granted");
+    transcribeMocks.isServerTranscriptionConfigured.mockResolvedValue(false);
+
+    render(<VoiceNamePicker students={mockStudents} onConfirm={vi.fn()} onRegister={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "ابدأ التسجيل" }));
+    const rec = FakeSpeechRecognition.lastInstance;
+    rec?.onerror?.({ error: "not-allowed" });
+    rec?.onend?.();
+
+    await waitFor(() => {
+      expect(screen.getByText(/إذن الميكروفون مفعّل للموقع/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/اسمح للموقع باستخدامه/)).not.toBeInTheDocument();
+  });
+
+  it("surfaces exact hardware-busy error from recordWav instead of mislabeling it as permission denied", async () => {
+    (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition =
+      undefined;
+    recordMocks.recordWav.mockRejectedValue(
+      new Error("الميكروفون مشغول في تطبيق أو تبويب آخر أو تعذّر تشغيله"),
+    );
+
+    render(<VoiceNamePicker students={mockStudents} onConfirm={vi.fn()} onRegister={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "ابدأ التسجيل" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/الميكروفون مشغول في تطبيق أو تبويب آخر/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/اسمح للموقع باستخدامه/)).not.toBeInTheDocument();
   });
 });

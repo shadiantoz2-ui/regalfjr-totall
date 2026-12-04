@@ -130,6 +130,97 @@ function encodeMonoPcmWav(samples: Float32Array, sampleRate: number): Blob {
 
 export type WavRecording = { stop: () => Promise<File>; cancel: () => void; level: () => number };
 
+export type MicAccessErrorCode =
+  | "permission-denied"
+  | "hardware-busy"
+  | "not-found"
+  | "insecure"
+  | "unsupported"
+  | "recording-failed";
+
+export class MicAccessError extends Error {
+  code: MicAccessErrorCode;
+  permissionState?: PermissionState | "unknown";
+
+  constructor(
+    code: MicAccessErrorCode,
+    message: string,
+    permissionState?: PermissionState | "unknown",
+  ) {
+    super(message);
+    this.name = "MicAccessError";
+    this.code = code;
+    if (permissionState !== undefined) {
+      this.permissionState = permissionState;
+    }
+  }
+}
+
+export async function queryMicPermissionState(): Promise<PermissionState | "unknown"> {
+  if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+    return "unknown";
+  }
+  try {
+    const status = await navigator.permissions.query({ name: "microphone" as PermissionName });
+    return status.state;
+  } catch {
+    return "unknown";
+  }
+}
+
+export function classifyMediaError(
+  err: unknown,
+  permissionState: PermissionState | "unknown" = "unknown",
+): MicAccessError {
+  if (err instanceof MicAccessError) return err;
+  const errName =
+    typeof err === "object" && err !== null && "name" in err
+      ? String((err as { name?: unknown }).name ?? "")
+      : "";
+
+  if (errName === "SecurityError") {
+    return new MicAccessError(
+      "insecure",
+      "يتطلب التسجيل الصوتي فتح الموقع عبر اتصال آمن (HTTPS)",
+      permissionState,
+    );
+  }
+  if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+    return new MicAccessError(
+      "not-found",
+      "لم يتم العثور على ميكروفون متصل بهذا الجهاز",
+      permissionState,
+    );
+  }
+  if (errName === "NotReadableError" || errName === "TrackStartError" || errName === "AbortError") {
+    return new MicAccessError(
+      "hardware-busy",
+      "الميكروفون مشغول في تطبيق أو تبويب آخر أو تعذّر تشغيله، أغلق التطبيقات الأخرى وأعد المحاولة",
+      permissionState,
+    );
+  }
+  if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+    if (permissionState === "granted") {
+      return new MicAccessError(
+        "permission-denied",
+        "إذن الميكروفون مسموح للموقع، لكن المتصفح أو إعدادات الخصوصية في الجهاز تمنع الوصول إليه حالياً (تحقق من إعدادات الميكروفون في الجهاز أو أعد تحميل الصفحة)",
+        permissionState,
+      );
+    }
+    return new MicAccessError(
+      "permission-denied",
+      "لا يمكن الوصول إلى الميكروفون. اسمح للموقع باستخدامه ثم أعد المحاولة",
+      permissionState,
+    );
+  }
+
+  return new MicAccessError(
+    "recording-failed",
+    "تعذّر تشغيل الميكروفون، تحقّق من التوصيل أو أعد المحاولة",
+    permissionState,
+  );
+}
+
 function pickSupportedAudioMime(): string {
   if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function")
     return "";
@@ -162,13 +253,83 @@ function getAudioContextCtor(): typeof AudioContext | undefined {
   return w.AudioContext ?? w.webkitAudioContext;
 }
 
+async function acquireMicrophoneStream(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+  } catch (err) {
+    const errName =
+      typeof err === "object" && err !== null && "name" in err
+        ? String((err as { name?: unknown }).name ?? "")
+        : "";
+    if (
+      errName === "OverconstrainedError" ||
+      errName === "ConstraintNotSatisfiedError" ||
+      errName === "TypeError" ||
+      errName === "AbortError"
+    ) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (retryErr) {
+        const perm = await queryMicPermissionState();
+        throw classifyMediaError(retryErr, perm);
+      }
+    }
+    const perm = await queryMicPermissionState();
+    throw classifyMediaError(err, perm);
+  }
+}
+
+function startMediaRecorderWithFallback(
+  stream: MediaStream,
+  onData: (event: BlobEvent) => void,
+): { recorder: MediaRecorder; mimeType: string } {
+  const preferred = pickSupportedAudioMime();
+  let recorder: MediaRecorder;
+  let activeMime = preferred;
+
+  if (preferred) {
+    try {
+      recorder = new MediaRecorder(stream, { mimeType: preferred });
+    } catch {
+      activeMime = "";
+      recorder = new MediaRecorder(stream);
+    }
+  } else {
+    recorder = new MediaRecorder(stream);
+  }
+
+  recorder.ondataavailable = onData;
+  try {
+    recorder.start(200);
+  } catch {
+    recorder.start();
+  }
+  return { recorder, mimeType: activeMime };
+}
+
+async function tryResumeAudioContext(ctx: AudioContext): Promise<void> {
+  if (ctx.state !== "suspended") return;
+  await Promise.race([
+    ctx.resume(),
+    new Promise<void>((resolve) => window.setTimeout(resolve, 250)),
+  ]);
+}
+
 async function transcodeToCleanWav(
   blob: Blob,
   AudioCtx: typeof AudioContext | undefined,
 ): Promise<{ file: File; peak: number } | null> {
   if (!AudioCtx) return null;
-  const ctx = new AudioCtx();
+  let ctx: AudioContext | undefined;
   try {
+    ctx = new AudioCtx();
     const buffer = await blob.arrayBuffer();
     const audioBuffer = await ctx.decodeAudioData(buffer.slice(0));
     const channels: Float32Array[] = [];
@@ -189,22 +350,29 @@ async function transcodeToCleanWav(
   } catch {
     return null;
   } finally {
-    await ctx.close().catch(() => undefined);
+    await ctx?.close().catch(() => undefined);
   }
 }
 
 export async function recordWav(): Promise<WavRecording> {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error("المتصفح لا يدعم الوصول إلى الميكروفون");
+  if (typeof window !== "undefined" && window.isSecureContext === false) {
+    throw new MicAccessError("insecure", "يتطلب التسجيل الصوتي فتح الموقع عبر اتصال آمن (HTTPS)");
   }
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      channelCount: 1,
-    },
-  });
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new MicAccessError("unsupported", "المتصفح لا يدعم الوصول إلى الميكروفون");
+  }
+
+  const stream = await acquireMicrophoneStream();
+  const stopTracks = () => stream.getTracks().forEach((track) => track.stop());
+
+  const hasLiveAudioTrack = stream.getAudioTracks().some((t) => t.readyState === "live");
+  if (!hasLiveAudioTrack) {
+    stopTracks();
+    throw new MicAccessError(
+      "hardware-busy",
+      "الميكروفون مشغول حالياً أو تعذّر تشغيل قناة الصوت، أعد المحاولة",
+    );
+  }
 
   let context: AudioContext | undefined;
   let analyser: AnalyserNode | undefined;
@@ -212,117 +380,133 @@ export async function recordWav(): Promise<WavRecording> {
   let peakMeter = 0;
   let meterReadings = 0;
   const startedAt = Date.now();
-
-  const stopTracks = () => stream.getTracks().forEach((track) => track.stop());
+  const hasMediaRecorder = typeof MediaRecorder !== "undefined";
+  const AudioCtx = getAudioContextCtor();
 
   try {
-    const AudioCtx = getAudioContextCtor();
     if (AudioCtx) {
-      context = new AudioCtx();
-      if (context.state === "suspended") await context.resume();
-      const source = context.createMediaStreamSource(stream);
-      analyser = context.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
-      freqBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+      try {
+        context = new AudioCtx();
+        await tryResumeAudioContext(context);
+        const source = context.createMediaStreamSource(stream);
+        analyser = context.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        freqBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+      } catch (audioCtxErr) {
+        await context?.close().catch(() => undefined);
+        context = undefined;
+        analyser = undefined;
+        freqBuf = undefined;
+        if (!hasMediaRecorder) {
+          throw classifyMediaError(audioCtxErr, await queryMicPermissionState());
+        }
+      }
     }
 
     const readAnalyserLevel = () => {
       if (!analyser || !freqBuf) return 0;
-      analyser.getByteTimeDomainData(freqBuf);
-      let sum = 0;
-      let maxSample = 0;
-      for (let i = 0; i < freqBuf.length; i++) {
-        const v = ((freqBuf[i] ?? 128) - 128) / 128;
-        const abs = Math.abs(v);
-        if (abs > maxSample) maxSample = abs;
-        sum += v * v;
+      try {
+        analyser.getByteTimeDomainData(freqBuf);
+        let sum = 0;
+        let maxSample = 0;
+        for (let i = 0; i < freqBuf.length; i++) {
+          const v = ((freqBuf[i] ?? 128) - 128) / 128;
+          const abs = Math.abs(v);
+          if (abs > maxSample) maxSample = abs;
+          sum += v * v;
+        }
+        meterReadings++;
+        if (maxSample > peakMeter) peakMeter = maxSample;
+        return Math.sqrt(sum / freqBuf.length);
+      } catch {
+        return 0;
       }
-      meterReadings++;
-      if (maxSample > peakMeter) peakMeter = maxSample;
-      return Math.sqrt(sum / freqBuf.length);
     };
 
-    if (typeof MediaRecorder !== "undefined") {
-      const mimeType = pickSupportedAudioMime();
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+    if (hasMediaRecorder) {
+      let started: { recorder: MediaRecorder; mimeType: string } | null = null;
       const chunks: BlobPart[] = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) chunks.push(event.data);
-      };
-      recorder.start(200);
+      try {
+        started = startMediaRecorderWithFallback(stream, (event) => {
+          if (event.data && event.data.size > 0) chunks.push(event.data);
+        });
+      } catch {
+        started = null;
+      }
 
-      let stopped = false;
-      return {
-        level: readAnalyserLevel,
-        cancel() {
-          if (stopped) return;
-          stopped = true;
-          try {
-            if (recorder.state !== "inactive") recorder.stop();
-          } catch {
-            /* ignore */
-          }
-          stopTracks();
-          void context?.close();
-        },
-        async stop() {
-          if (stopped) throw new Error("Recording already stopped");
-          stopped = true;
-          readAnalyserLevel();
-          await new Promise<void>((resolve) => {
-            if (recorder.state === "inactive") {
-              resolve();
-              return;
-            }
-            const timer = window.setTimeout(resolve, 1500);
-            recorder.onstop = () => {
-              window.clearTimeout(timer);
-              resolve();
-            };
+      if (started) {
+        const { recorder, mimeType } = started;
+        let stopped = false;
+        return {
+          level: readAnalyserLevel,
+          cancel() {
+            if (stopped) return;
+            stopped = true;
             try {
-              recorder.stop();
+              if (recorder.state !== "inactive") recorder.stop();
             } catch {
-              window.clearTimeout(timer);
-              resolve();
+              /* ignore */
             }
-          });
-          stopTracks();
-          await context?.close().catch(() => undefined);
+            stopTracks();
+            void context?.close().catch(() => undefined);
+          },
+          async stop() {
+            if (stopped) throw new Error("Recording already stopped");
+            stopped = true;
+            readAnalyserLevel();
+            await new Promise<void>((resolve) => {
+              if (recorder.state === "inactive") {
+                resolve();
+                return;
+              }
+              const timer = window.setTimeout(resolve, 1500);
+              recorder.onstop = () => {
+                window.clearTimeout(timer);
+                resolve();
+              };
+              try {
+                recorder.stop();
+              } catch {
+                window.clearTimeout(timer);
+                resolve();
+              }
+            });
+            stopTracks();
+            await context?.close().catch(() => undefined);
 
-          const elapsedMs = Date.now() - startedAt;
-          if (elapsedMs < 350) {
-            throw new Error("التسجيل قصير جداً، اضغط وتكلّم بالاسم كاملاً ثم أوقف التسجيل");
-          }
+            const elapsedMs = Date.now() - startedAt;
+            if (elapsedMs < 350) {
+              throw new Error("التسجيل قصير جداً، اضغط وتكلّم بالاسم كاملاً ثم أوقف التسجيل");
+            }
 
-          const finalMime =
-            (recorder.mimeType || mimeType || "audio/webm").split(";")[0] || "audio/webm";
-          const normalizedMime = finalMime === "video/webm" ? "audio/webm" : finalMime;
-          const blob = new Blob(chunks, { type: normalizedMime });
-          if (blob.size < 1024) {
-            throw new Error("التسجيل قصير جداً، حاول مرة أخرى");
-          }
+            const finalMime =
+              (recorder.mimeType || mimeType || "audio/webm").split(";")[0] || "audio/webm";
+            const normalizedMime = finalMime === "video/webm" ? "audio/webm" : finalMime;
+            const blob = new Blob(chunks, { type: normalizedMime });
+            if (blob.size < 1024) {
+              throw new Error("التسجيل قصير جداً، حاول مرة أخرى");
+            }
 
-          const transcoded = await transcodeToCleanWav(blob, AudioCtx);
-          if (transcoded) {
-            if (transcoded.peak < 0.008) {
+            const transcoded = await transcodeToCleanWav(blob, AudioCtx);
+            if (transcoded) {
+              if (transcoded.peak < 0.008) {
+                throw new Error("لم نسمع صوتاً واضحاً، قرّب الميكروفون وتكلّم بوضوح");
+              }
+              return transcoded.file;
+            }
+
+            if (meterReadings > 2 && peakMeter < 0.006) {
               throw new Error("لم نسمع صوتاً واضحاً، قرّب الميكروفون وتكلّم بوضوح");
             }
-            return transcoded.file;
-          }
-
-          if (meterReadings > 2 && peakMeter < 0.006) {
-            throw new Error("لم نسمع صوتاً واضحاً، قرّب الميكروفون وتكلّم بوضوح");
-          }
-          return new File([blob], extensionForMime(normalizedMime), { type: normalizedMime });
-        },
-      };
+            return new File([blob], extensionForMime(normalizedMime), { type: normalizedMime });
+          },
+        };
+      }
     }
 
     if (!context) {
-      throw new Error("المتصفح لا يدعم تسجيل الصوت");
+      throw new MicAccessError("unsupported", "المتصفح لا يدعم تسجيل الصوت");
     }
     const audioContext = context;
     const source = audioContext.createMediaStreamSource(stream);
@@ -355,7 +539,7 @@ export async function recordWav(): Promise<WavRecording> {
         if (stopped) return;
         stopped = true;
         teardown();
-        void audioContext.close();
+        void audioContext.close().catch(() => undefined);
       },
       async stop() {
         if (stopped) throw new Error("Recording already stopped");
@@ -371,7 +555,7 @@ export async function recordWav(): Promise<WavRecording> {
         const rate = Math.min(audioContext.sampleRate, TARGET_SAMPLE_RATE);
         const mono = downsampleAndMix([merged], audioContext.sampleRate, rate);
         const { pcm, peak } = trimAndNormalizeSpeech(mono, rate);
-        await audioContext.close();
+        await audioContext.close().catch(() => undefined);
         if (pcm.length < rate * 0.3) {
           throw new Error("التسجيل قصير جداً، حاول مرة أخرى");
         }

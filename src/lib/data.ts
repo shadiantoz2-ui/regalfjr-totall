@@ -2,7 +2,9 @@ import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { ApiError, setSessionBearerToken } from "./api-client";
 import {
   fetchFirebaseAuthState,
+  fetchSignedInUserSession,
   getFirebaseIdToken,
+  getQuickFirebaseIdToken,
   registerInitialAdmin,
   signInStaffWithCredentials,
   signOutFirebase,
@@ -80,7 +82,9 @@ function requireClientMosqueId(mosqueIdOverride?: string | null): string {
 
 export async function fetchAuthState(): Promise<AuthStateResponse> {
   const res = await fetchFirebaseAuthState();
-  const idToken = res.user ? ((await getFirebaseIdToken()) ?? null) : null;
+  const idToken = res.user
+    ? ((await getQuickFirebaseIdToken()) ?? (await getFirebaseIdToken()) ?? null)
+    : null;
   setSessionBearerToken(idToken);
   if (res.user && !res.user.isPrimaryAdmin && res.user.mosqueId) {
     setActiveMosqueId(res.user.mosqueId);
@@ -90,6 +94,18 @@ export async function fetchAuthState(): Promise<AuthStateResponse> {
     user: res.user,
     token: idToken,
   };
+}
+
+export async function fetchSignedInSessionUser(): Promise<StaffSessionUser | null> {
+  const user = await fetchSignedInUserSession();
+  const idToken = user
+    ? ((await getQuickFirebaseIdToken()) ?? (await getFirebaseIdToken()) ?? null)
+    : null;
+  setSessionBearerToken(idToken);
+  if (user && !user.isPrimaryAdmin && user.mosqueId) {
+    setActiveMosqueId(user.mosqueId);
+  }
+  return user;
 }
 
 export async function setupPrimaryAdminAccount(input: {
@@ -134,7 +150,7 @@ export const publicMosquesQuery = () =>
   queryOptions({
     queryKey: ["mosques"],
     queryFn: (): Promise<PublicMosqueSummary[]> => listPublicMosquesFirestore(),
-    staleTime: 15_000,
+    staleTime: 60_000,
   });
 
 export async function getPublicMosqueMeta(mosqueId: string): Promise<PublicMosqueSummary> {
@@ -145,6 +161,7 @@ export const publicMosqueResultsQuery = (mosqueId: string) =>
   queryOptions({
     queryKey: ["public-results", mosqueId],
     queryFn: () => fetchPublicMosqueResultsFirestore(mosqueId),
+    staleTime: 20_000,
     refetchInterval: 30_000,
   });
 
@@ -152,7 +169,7 @@ export const platformOverviewQuery = (date: string) =>
   queryOptions({
     queryKey: ["platform-overview", date],
     queryFn: (): Promise<PlatformOverviewResponse> => getPlatformOverviewForDateFirestore(date),
-    staleTime: 10_000,
+    staleTime: 30_000,
   });
 
 export async function createMosqueApi(input: { name: string; logoUrl?: string }): Promise<Mosque> {
@@ -190,6 +207,7 @@ export const staffAccountsQuery = (mosqueIdOverride?: string | null) => {
       const targetId = requireClientMosqueId(mosqueId);
       return listStaffAccountsFirestore(targetId);
     },
+    staleTime: 60_000,
   });
 };
 
@@ -201,7 +219,7 @@ export const myDayRecordingsQuery = (date: string, mosqueIdOverride?: string | n
       const targetId = requireClientMosqueId(mosqueId);
       return listMyDayRecordingsFirestore(targetId, date);
     },
-    staleTime: 15_000,
+    staleTime: 30_000,
   });
 };
 
@@ -241,7 +259,7 @@ export async function createStaffAccountApi(input: {
 
 export async function updateStaffAccountApi(
   id: string,
-  patch: { name?: string; role?: StaffRole },
+  patch: { name?: string; username?: string; password?: string; role?: StaffRole },
 ): Promise<StaffAccountView> {
   return updateStaffAccountFirestore(id, patch);
 }
@@ -258,7 +276,7 @@ export const studentsQuery = (mosqueIdOverride?: string | null) => {
       const targetId = requireClientMosqueId(mosqueId);
       return fetchStudentsFirestore(targetId);
     },
-    staleTime: 60_000,
+    staleTime: 180_000,
   });
 };
 
@@ -282,6 +300,7 @@ export const settingsQuery = (mosqueIdOverride?: string | null) => {
       const targetId = requireClientMosqueId(mosqueId);
       return fetchMosqueSettingsFirestore(targetId);
     },
+    staleTime: 60_000,
   });
 };
 
@@ -294,8 +313,8 @@ export const teacherEntryQuery = (mosqueIdOverride?: string | null) => {
       const res = await fetchMosqueSettingsFirestore(targetId);
       return { teacher_entry_enabled: res.teacher_entry_enabled };
     },
-    staleTime: 10_000,
-    refetchInterval: 30_000,
+    staleTime: 20_000,
+    refetchInterval: 45_000,
   });
 };
 
@@ -369,11 +388,12 @@ export async function recordAttendance(
   const mosqueId = requireClientMosqueId();
   const status = await recordAttendanceFirestore(qc, mosqueId, student, date);
 
-  void qc.invalidateQueries({ queryKey: ["attendance"] });
-  void qc.invalidateQueries({ queryKey: ["my-day-recordings"] });
-  void qc.invalidateQueries({ queryKey: ["student-attendance"] });
-  void qc.invalidateQueries({ queryKey: ["public-results"] });
-  void qc.invalidateQueries({ queryKey: ["platform-overview"] });
+  // attendance & my-day-recordings were already optimistically updated inside recordAttendanceFirestore
+  void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "none" });
+  void qc.invalidateQueries({ queryKey: ["my-day-recordings"], refetchType: "none" });
+  void qc.invalidateQueries({ queryKey: ["student-attendance"], refetchType: "inactive" });
+  void qc.invalidateQueries({ queryKey: ["public-results"], refetchType: "inactive" });
+  void qc.invalidateQueries({ queryKey: ["platform-overview"], refetchType: "inactive" });
   return status;
 }
 
@@ -386,9 +406,9 @@ export async function recordAttendanceBulk(
   const res = await recordAttendanceBulkFirestore(qc, mosqueId, studentIds, date);
   void qc.invalidateQueries({ queryKey: ["attendance"] });
   void qc.invalidateQueries({ queryKey: ["my-day-recordings"] });
-  void qc.invalidateQueries({ queryKey: ["student-attendance"] });
-  void qc.invalidateQueries({ queryKey: ["public-results"] });
-  void qc.invalidateQueries({ queryKey: ["platform-overview"] });
+  void qc.invalidateQueries({ queryKey: ["student-attendance"], refetchType: "inactive" });
+  void qc.invalidateQueries({ queryKey: ["public-results"], refetchType: "inactive" });
+  void qc.invalidateQueries({ queryKey: ["platform-overview"], refetchType: "inactive" });
   return res;
 }
 
@@ -396,11 +416,12 @@ export async function deleteAttendance(id: string, qc?: QueryClient) {
   const mosqueId = requireClientMosqueId();
   await deleteAttendanceFirestore(mosqueId, id, qc);
   if (qc) {
-    void qc.invalidateQueries({ queryKey: ["attendance"] });
-    void qc.invalidateQueries({ queryKey: ["my-day-recordings"] });
-    void qc.invalidateQueries({ queryKey: ["student-attendance"] });
-    void qc.invalidateQueries({ queryKey: ["public-results"] });
-    void qc.invalidateQueries({ queryKey: ["platform-overview"] });
+    // attendance & my-day-recordings were already optimistically filtered inside deleteAttendanceFirestore
+    void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "none" });
+    void qc.invalidateQueries({ queryKey: ["my-day-recordings"], refetchType: "none" });
+    void qc.invalidateQueries({ queryKey: ["student-attendance"], refetchType: "inactive" });
+    void qc.invalidateQueries({ queryKey: ["public-results"], refetchType: "inactive" });
+    void qc.invalidateQueries({ queryKey: ["platform-overview"], refetchType: "inactive" });
   }
 }
 

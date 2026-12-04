@@ -33,13 +33,13 @@ export const Route = createFileRoute("/_authenticated/checkin")({
   }),
   loader: ({ context }) => {
     const mId = getActiveMosqueId() ?? context.mosqueId;
-    if (!mId) return [];
+    if (!mId) return;
     if (context.role === "admin") {
       void context.queryClient.prefetchQuery(dayAttendanceQuery(localDateKey(), mId));
     } else {
       void context.queryClient.prefetchQuery(teacherEntryQuery(mId));
     }
-    return context.queryClient.ensureQueryData(studentsQuery(mId));
+    void context.queryClient.prefetchQuery(studentsQuery(mId));
   },
   component: CheckIn,
 });
@@ -141,11 +141,21 @@ function CheckIn() {
                 try {
                   const date = localDateKey();
                   const res = await addStudentAndRecordAttendance(qc, name, date);
-                  void qc.invalidateQueries({ queryKey: ["students"] });
-                  void qc.invalidateQueries({ queryKey: ["attendance"] });
-                  void qc.invalidateQueries({ queryKey: ["my-day-recordings"] });
-                  void qc.invalidateQueries({ queryKey: ["public-results"] });
-                  void qc.invalidateQueries({ queryKey: ["platform-overview"] });
+                  // students, attendance & my-day-recordings were optimistically updated in cache
+                  void qc.invalidateQueries({ queryKey: ["students"], refetchType: "none" });
+                  void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "none" });
+                  void qc.invalidateQueries({
+                    queryKey: ["my-day-recordings"],
+                    refetchType: "none",
+                  });
+                  void qc.invalidateQueries({
+                    queryKey: ["public-results"],
+                    refetchType: "inactive",
+                  });
+                  void qc.invalidateQueries({
+                    queryKey: ["platform-overview"],
+                    refetchType: "inactive",
+                  });
                   if (res.status === "invalid") throw new Error("invalid");
                   return res;
                 } catch (err) {

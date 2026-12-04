@@ -106,6 +106,24 @@ function AuthPage() {
   );
 
   const loadAuthState = useCallback(async () => {
+    const cachedSession = qc.getQueryData<ReturnType<typeof toSessionContext>>(["staff-session"]);
+    if (cachedSession) {
+      if (cachedSession.isPrimaryAdmin) {
+        if (mosqueId) {
+          setActiveMosqueId(mosqueId);
+          navigate({ to: "/checkin", replace: true });
+        } else if (getActiveMosqueId()) {
+          navigate({ to: "/checkin", replace: true });
+        } else {
+          navigate({ to: "/overview", replace: true });
+        }
+      } else {
+        setActiveMosqueId(cachedSession.mosqueId ?? null);
+        navigate({ to: "/checkin", replace: true });
+      }
+      return;
+    }
+
     setChecking(true);
     setInitError("");
     setError("");

@@ -54,8 +54,8 @@ export const Route = createFileRoute("/_authenticated/records")({
   },
   loader: ({ context }) => {
     const mId = getActiveMosqueId() ?? context.mosqueId;
-    if (!mId) return Promise.resolve([]);
-    return context.queryClient.ensureQueryData(studentsQuery(mId));
+    if (!mId) return;
+    void context.queryClient.prefetchQuery(studentsQuery(mId));
   },
   component: RecordsPage,
 });
@@ -228,10 +228,16 @@ function RecordsPage() {
                 onConfirm={(s) => recordAttendance(qc, s, pastDate)}
                 onRegister={async (name) => {
                   const res = await addStudentAndRecordAttendance(qc, name, pastDate);
-                  void qc.invalidateQueries({ queryKey: ["students"] });
-                  void qc.invalidateQueries({ queryKey: ["attendance"] });
-                  void qc.invalidateQueries({ queryKey: ["public-results"] });
-                  void qc.invalidateQueries({ queryKey: ["platform-overview"] });
+                  void qc.invalidateQueries({ queryKey: ["students"], refetchType: "none" });
+                  void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "none" });
+                  void qc.invalidateQueries({
+                    queryKey: ["public-results"],
+                    refetchType: "inactive",
+                  });
+                  void qc.invalidateQueries({
+                    queryKey: ["platform-overview"],
+                    refetchType: "inactive",
+                  });
                   if (res.status === "invalid") throw new Error("invalid");
                   return res;
                 }}

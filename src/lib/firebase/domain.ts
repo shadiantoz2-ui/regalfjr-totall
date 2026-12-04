@@ -52,6 +52,11 @@ export function emailDocKey(email: string): string {
   return normalizeEmail(email).replace(/[^a-z0-9]/g, "_");
 }
 
+/** Deterministic Firestore doc ID for login_aliases matching firestore.rules `emailDocKey`. */
+export function usernameDocKey(username: string): string {
+  return normalizeEmail(username).replace(/[^a-z0-9]/g, "_");
+}
+
 /** Deterministic Firestore attendance doc ID matching firestore.rules. */
 export function attendanceDocId(attendedOn: string, studentId: string): string {
   return `${attendedOn}_${studentId}`;
@@ -60,6 +65,31 @@ export function attendanceDocId(attendedOn: string, studentId: string): string {
 /** Deterministic Firestore assistant chat doc ID scoped per user & mosque. */
 export function assistantChatDocId(userId: string, mosqueId: string): string {
   return `${userId}_${mosqueId}`;
+}
+
+export function canEditStaffAccount(
+  actor: { role: StaffRole; isPrimaryAdmin: boolean; mosqueId: string | null },
+  target: { role: StaffRole; isPrimaryAdmin: boolean; mosqueId: string | null },
+): boolean {
+  if (actor.role !== "admin") return false;
+  if (actor.isPrimaryAdmin) {
+    return true;
+  }
+  if (target.isPrimaryAdmin) return false;
+  if (!actor.mosqueId || target.mosqueId !== actor.mosqueId) return false;
+  return target.role === "teacher";
+}
+
+export function canDeleteStaffAccount(
+  actor: { uid: string; role: StaffRole; isPrimaryAdmin: boolean; mosqueId: string | null },
+  target: { uid: string; role: StaffRole; isPrimaryAdmin: boolean; mosqueId: string | null },
+): boolean {
+  if (actor.role !== "admin") return false;
+  if (target.isPrimaryAdmin) return false;
+  if (target.uid && target.uid === actor.uid) return false;
+  if (actor.isPrimaryAdmin) return true;
+  if (!actor.mosqueId || target.mosqueId !== actor.mosqueId) return false;
+  return target.role === "teacher";
 }
 
 export function isValidStaffEmail(email: string): boolean {

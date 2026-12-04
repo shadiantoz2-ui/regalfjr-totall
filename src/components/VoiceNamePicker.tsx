@@ -22,7 +22,7 @@ import {
   restoreArabicHamzaAndMadda,
   type NameMatch,
 } from "@/lib/arabic";
-import { recordWav, type WavRecording } from "@/lib/record-wav";
+import { queryMicPermissionState, recordWav, type WavRecording } from "@/lib/record-wav";
 import {
   isServerTranscriptionConfigured,
   isServerTranscriptionCoolingDown,
@@ -122,8 +122,21 @@ export function VoiceNamePicker({
   const timersRef = useRef<number[]>([]);
 
   const clearTimers = () => {
-    timersRef.current.forEach((t) => window.clearInterval(t));
+    timersRef.current.forEach((t) => {
+      window.clearInterval(t);
+      window.clearTimeout(t);
+    });
     timersRef.current = [];
+  };
+
+  const checkServerFallbackReady = async (): Promise<boolean> => {
+    const configured = serverConfiguredRef.current ?? (await isServerTranscriptionConfigured());
+    serverConfiguredRef.current = configured;
+    const coolingDown =
+      typeof isServerTranscriptionCoolingDown === "function"
+        ? isServerTranscriptionCoolingDown()
+        : false;
+    return configured && !coolingDown;
   };
 
   useEffect(() => {
@@ -316,6 +329,26 @@ export function VoiceNamePicker({
             message: "متصفحك لا يدعم التعرف على الصوت بالعربية، يمكنك كتابة الاسم يدوياً",
           });
         }
+        return;
+      }
+
+      if (
+        speechRef.current === rec &&
+        !speechEndedRef.current &&
+        (err === "not-allowed" ||
+          err === "service-not-allowed" ||
+          err === "audio-capture" ||
+          err === "aborted" ||
+          err === "network")
+      ) {
+        timersRef.current.push(
+          window.setTimeout(() => {
+            if (speechRef.current === rec && !speechEndedRef.current) {
+              speechEndedRef.current = true;
+              void stop();
+            }
+          }, 250),
+        );
       }
     };
 
@@ -367,12 +400,10 @@ export function VoiceNamePicker({
         }, 100),
       );
     } catch (e) {
-      const msg = e instanceof Error && e.message ? e.message : "";
+      const msg = e instanceof Error && e.message.trim() ? e.message : "";
       setPhase({
         kind: "error",
-        message: msg.includes("المتصفح")
-          ? msg
-          : "لا يمكن الوصول إلى الميكروفون. اسمح للموقع باستخدامه ثم أعد المحاولة",
+        message: msg || "لا يمكن الوصول إلى الميكروفون. اسمح للموقع باستخدامه ثم أعد المحاولة",
       });
     }
   };
@@ -417,13 +448,57 @@ export function VoiceNamePicker({
       const err = speechErrorRef.current;
       setLiveHeard("");
 
-      if (!heard && (err === "not-allowed" || err === "audio-capture")) {
+      if (
+        !heard &&
+        (err === "not-allowed" ||
+          err === "service-not-allowed" ||
+          err === "audio-capture" ||
+          err === "aborted")
+      ) {
+        const safeQueryPerm =
+          typeof queryMicPermissionState === "function"
+            ? queryMicPermissionState
+            : async () => "unknown" as const;
+        const [micPerm, canUseServer] = await Promise.all([
+          safeQueryPerm(),
+          checkServerFallbackReady(),
+        ]);
+        const hasGetUserMedia =
+          typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia);
+
+        if (canUseServer && hasGetUserMedia && micPerm !== "denied") {
+          await startRecordingWav();
+          return;
+        }
+
+        if (micPerm === "granted") {
+          setPhase({
+            kind: "error",
+            message:
+              "إذن الميكروفون مفعّل للموقع، لكن محرك التعرف المباشر في المتصفح غير متاح أو تعذّر بدء التسجيل الآن (تحقق من عدم انشغال الميكروفون بتطبيق آخر أو اكتب الاسم يدوياً)",
+            canFallbackServer: canUseServer,
+          });
+          return;
+        }
+
+        if (err === "service-not-allowed") {
+          setPhase({
+            kind: "error",
+            message: canUseServer
+              ? "تعذّر التعرف المباشر من المتصفح، يمكنك استخدام التسجيل عبر الخادم أو كتابة الاسم يدوياً"
+              : "متصفحك أو الشبكة لا تدعم التعرف الصوتي المباشر حالياً، يمكنك إعادة المحاولة أو كتابة الاسم يدوياً",
+            canFallbackServer: canUseServer,
+          });
+          return;
+        }
+
         setPhase({
           kind: "error",
           message:
             err === "audio-capture"
-              ? "لم يتم العثور على ميكروفون متاح على هذا الجهاز"
+              ? "لم يتم العثور على ميكروفون متاح على هذا الجهاز أو أنه قيد الاستخدام في تطبيق آخر"
               : "لا يمكن الوصول إلى الميكروفون. اسمح للموقع باستخدامه ثم أعد المحاولة",
+          canFallbackServer: canUseServer && micPerm !== "denied",
         });
         return;
       }
@@ -434,17 +509,8 @@ export function VoiceNamePicker({
         });
         return;
       }
-      if (
-        !heard &&
-        (err === "network" || err === "service-not-allowed" || err === "language-not-supported")
-      ) {
-        const configured = serverConfiguredRef.current ?? (await isServerTranscriptionConfigured());
-        serverConfiguredRef.current = configured;
-        const coolingDown =
-          typeof isServerTranscriptionCoolingDown === "function"
-            ? isServerTranscriptionCoolingDown()
-            : false;
-        const canUseServer = configured && !coolingDown;
+      if (!heard && (err === "network" || err === "language-not-supported")) {
+        const canUseServer = await checkServerFallbackReady();
         setPhase({
           kind: "error",
           message: canUseServer

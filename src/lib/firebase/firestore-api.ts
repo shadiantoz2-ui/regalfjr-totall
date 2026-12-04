@@ -20,20 +20,25 @@ import firebaseConfig from "../../../firebase-applet-config.json";
 import { ApiError } from "@/lib/api-client";
 import { auth, db, handleFirestoreError, OperationType } from "./client";
 import {
+  clearAuthSessionMetaCache,
   createManagedStaffAuthUser,
   deriveUsernameFromEmail,
   fetchBootstrapAdminUid,
+  primeMosqueMetaCache,
 } from "./auth";
 import {
+  assistantChatDocId,
   attendanceDocId,
+  canDeleteStaffAccount,
+  canEditStaffAccount,
   canRoleEnterData,
   computePublicLeaderboard,
   emailDocKey,
-  isValidStaffEmail,
   normalizeEmail,
   normalizePastAttendanceDates,
   STAFF_LIMITS,
   TEACHER_ENTRY_BLOCKED_MESSAGE,
+  usernameDocKey,
   validateMosqueInput,
   validateStaffAccountInput,
   validateStudentDisplayName,
@@ -250,11 +255,17 @@ export async function listPublicMosquesFirestore(): Promise<PublicMosqueSummary[
     return snap.docs
       .map((d) => {
         const data = d.data();
+        const name = String(data["name"] ?? "");
+        const logoUrl = String(data["logoUrl"] ?? "");
+        primeMosqueMetaCache(d.id, {
+          mosqueName: name || null,
+          mosqueLogoUrl: logoUrl || null,
+        });
         return {
           id: d.id,
-          name: String(data["name"] ?? ""),
+          name,
           slug: String(data["slug"] ?? d.id),
-          logoUrl: String(data["logoUrl"] ?? ""),
+          logoUrl,
           resultsPublic: Boolean(data["resultsPublic"]),
           createdAt: toIsoString(data["createdAt"]),
         };
@@ -420,6 +431,10 @@ export async function updateMosqueFirestore(
         updatedAt: serverTimestamp(),
       }),
     );
+    primeMosqueMetaCache(mosqueId, {
+      mosqueName: check.name,
+      mosqueLogoUrl: check.logoUrl || null,
+    });
 
     const nowIso = new Date().toISOString();
     return {
@@ -472,16 +487,35 @@ export async function deleteMosqueFirestore(mosqueId: string): Promise<void> {
       const d = staffDoc.data();
       if (d["isPrimaryAdmin"] === true) continue;
       const uid = typeof d["uid"] === "string" ? d["uid"] : "";
+      const email = String(d["email"] ?? "");
+      const username = String(d["username"] ?? "") || deriveUsernameFromEmail(email);
+      const aliasKey = usernameDocKey(username);
+      const aliasRef = aliasKey ? doc(db, "login_aliases", aliasKey) : null;
+      const chatRef = uid ? doc(db, "assistant_chats", assistantChatDocId(uid, mosqueId)) : null;
+
+      const [profileSnap, aliasSnap, chatSnap] = await Promise.all([
+        uid && uid !== caller.uid ? getDoc(doc(db, "staff_profiles", uid)).catch(() => null) : null,
+        aliasRef ? getDoc(aliasRef).catch(() => null) : null,
+        chatRef ? getDoc(chatRef).catch(() => null) : null,
+      ]);
+
       const batch = writeBatch(db);
       batch.delete(staffDoc.ref);
-      if (uid && uid !== caller.uid) {
-        batch.delete(doc(db, "staff_profiles", uid));
+      if (profileSnap?.exists()) {
+        batch.delete(profileSnap.ref);
+      }
+      if (aliasSnap?.exists() && aliasRef) {
+        batch.delete(aliasRef);
+      }
+      if (chatSnap?.exists() && chatRef) {
+        batch.delete(chatRef);
       }
       await runWithRetry(() => batch.commit());
     }
 
     await deleteDoc(doc(db, "mosques", mosqueId, "public_results", "latest")).catch(() => {});
     await deleteDoc(doc(db, "mosques", mosqueId));
+    clearAuthSessionMetaCache();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -521,7 +555,7 @@ export async function getPlatformOverviewForDateFirestore(
     const mosqueItems: MosqueOverviewItem[] = new Array(sortedMosques.length);
     await runInParallelChunks(
       sortedMosques.map((entry, idx) => ({ entry, idx })),
-      5,
+      8,
       async ({ entry, idx }) => {
         const [countSnap, dayAttSnap] = await Promise.all([
           getCountFromServer(collection(db, "mosques", entry.id, "students")),
@@ -713,6 +747,7 @@ function mapStaffDocToView(
   const isPrimaryAdmin = data["isPrimaryAdmin"] === true;
   return {
     id: d.id,
+    uid: uid || null,
     name: String(data["name"] ?? ""),
     username: String(data["username"] ?? "") || deriveUsernameFromEmail(email),
     email,
@@ -758,6 +793,77 @@ export async function listStaffAccountsFirestore(mosqueId: string): Promise<Staf
   }
 }
 
+function buildRotatedAuthEmail(username: string): string {
+  const slug =
+    username
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, "")
+      .slice(0, 32) || "staff";
+  const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return `${slug}.${nonce}@rijal-alfajr.app`.slice(0, STAFF_LIMITS.EMAIL_MAX);
+}
+
+async function assertUsernameAvailable(
+  username: string,
+  mosqueId: string | null,
+  options?: {
+    excludeAccountId?: string;
+    excludeUid?: string;
+    isPrimaryCaller?: boolean;
+  },
+): Promise<void> {
+  const aliasKey = usernameDocKey(username);
+  if (aliasKey) {
+    const aliasSnap = await getDoc(doc(db, "login_aliases", aliasKey)).catch(() => null);
+    if (aliasSnap?.exists()) {
+      const aliasUid = String(aliasSnap.data()["uid"] ?? "");
+      if (!options?.excludeUid || aliasUid !== options.excludeUid) {
+        throw new Error("اسم المستخدم مسجّل مسبقاً، اختر اسماً آخر");
+      }
+    }
+  }
+
+  const candidateKey = emailDocKey(loginToEmail(username));
+  if (candidateKey && candidateKey !== options?.excludeAccountId) {
+    try {
+      const existing = await getDoc(doc(db, "staff_accounts", candidateKey));
+      if (existing.exists()) {
+        throw new Error("اسم المستخدم مسجّل مسبقاً، اختر اسماً آخر");
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("مسجّل مسبقاً")) throw err;
+      const code = extractErrorCode(err);
+      if (code.includes("permission-denied")) {
+        throw new Error("اسم المستخدم هذا مسجّل مسبقاً في النظام");
+      }
+      handleFirestoreError(err, OperationType.GET, `staff_accounts/${candidateKey}`);
+    }
+  }
+
+  if (options?.isPrimaryCaller) {
+    const sameUsernameSnap = await getDocs(
+      query(collection(db, "staff_accounts"), where("username", "==", username)),
+    );
+    if (sameUsernameSnap.docs.some((d) => d.id !== options?.excludeAccountId)) {
+      throw new Error("اسم المستخدم مسجّل مسبقاً، اختر اسماً آخر");
+    }
+  } else if (mosqueId) {
+    const mosqueStaffSnap = await getDocs(
+      query(collection(db, "staff_accounts"), where("mosqueId", "==", mosqueId)),
+    );
+    if (
+      mosqueStaffSnap.docs.some(
+        (d) =>
+          d.id !== options?.excludeAccountId &&
+          normalizeEmail(String(d.data()["username"] ?? "")) === username,
+      )
+    ) {
+      throw new Error("اسم المستخدم مسجّل مسبقاً، اختر اسماً آخر");
+    }
+  }
+}
+
 export async function createStaffAccountFirestore(input: {
   mosqueId: string;
   name: string;
@@ -791,49 +897,56 @@ export async function createStaffAccountFirestore(input: {
     throw new Error(validated.error);
   }
 
-  const finalEmail = validated.email;
   const finalUsername = validated.username;
-  const key = emailDocKey(finalEmail);
-  const path = `staff_accounts/${key}`;
+  await assertUsernameAvailable(finalUsername, input.mosqueId, {
+    isPrimaryCaller: caller.isPrimaryAdmin,
+  });
 
-  try {
-    const existing = await getDoc(doc(db, "staff_accounts", key));
-    if (existing.exists()) {
-      throw new Error("اسم المستخدم أو البريد الإلكتروني مسجّل مسبقاً");
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("مسجّل مسبقاً")) throw err;
-    const code = extractErrorCode(err);
-    if (code.includes("permission-denied")) {
-      throw new Error("اسم المستخدم هذا مسجّل مسبقاً في النظام");
-    }
-    handleFirestoreError(err, OperationType.GET, path);
-  }
-
+  let actualAuthEmail = validated.email;
   let createdUid = "";
   const status: "pending" | "active" = "active";
 
   try {
     createdUid = await createManagedStaffAuthUser({
-      email: finalEmail,
+      email: actualAuthEmail,
       password,
       name: validated.name,
     });
   } catch (err) {
     const code = extractErrorCode(err);
     if (code === "auth/email-already-in-use") {
-      throw new Error("اسم المستخدم أو البريد مستخدم مسبقاً، اختر اسماً آخر");
-    }
-    if (code === "auth/operation-not-allowed") {
+      try {
+        actualAuthEmail = buildRotatedAuthEmail(finalUsername);
+        createdUid = await createManagedStaffAuthUser({
+          email: actualAuthEmail,
+          password,
+          name: validated.name,
+        });
+      } catch (retryErr) {
+        const retryCode = extractErrorCode(retryErr);
+        if (retryCode === "auth/operation-not-allowed") {
+          throw new Error(
+            "تسجيل الدخول بكلمة المرور غير مفعّل في Firebase؛ فعّل مزود Email/Password من إعدادات Firebase Console",
+          );
+        }
+        if (retryCode === "auth/weak-password") {
+          throw new Error("كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل");
+        }
+        throw new Error("تعذّر إنشاء بيانات الدخول لهذا الحساب");
+      }
+    } else if (code === "auth/operation-not-allowed") {
       throw new Error(
         "تسجيل الدخول بكلمة المرور غير مفعّل في Firebase؛ فعّل مزود Email/Password من إعدادات Firebase Console",
       );
-    }
-    if (code === "auth/weak-password") {
+    } else if (code === "auth/weak-password") {
       throw new Error("كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل");
+    } else {
+      throw new Error("تعذّر إنشاء بيانات الدخول لهذا الحساب");
     }
-    throw new Error("تعذّر إنشاء بيانات الدخول لهذا الحساب");
   }
+
+  const key = emailDocKey(actualAuthEmail);
+  const path = `staff_accounts/${key}`;
 
   try {
     const mosqueSnap = await getDoc(doc(db, "mosques", input.mosqueId));
@@ -842,7 +955,7 @@ export async function createStaffAccountFirestore(input: {
     const batch = writeBatch(db);
     batch.set(doc(db, "staff_accounts", key), {
       name: validated.name,
-      email: finalEmail,
+      email: actualAuthEmail,
       username: finalUsername,
       role: validated.role,
       isPrimaryAdmin: false,
@@ -856,7 +969,7 @@ export async function createStaffAccountFirestore(input: {
     if (createdUid) {
       batch.set(doc(db, "staff_profiles", createdUid), {
         uid: createdUid,
-        email: finalEmail,
+        email: actualAuthEmail,
         username: finalUsername,
         name: validated.name,
         role: validated.role,
@@ -864,6 +977,15 @@ export async function createStaffAccountFirestore(input: {
         mosqueId: input.mosqueId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, "login_aliases", usernameDocKey(finalUsername)), {
+        username: finalUsername,
+        authEmail: actualAuthEmail,
+        uid: createdUid,
+        mosqueId: input.mosqueId,
+        isPrimaryAdmin: false,
+        updatedAt: serverTimestamp(),
+        updatedByUid: caller.uid,
       });
     }
     await runWithRetry(() => batch.commit());
@@ -873,7 +995,7 @@ export async function createStaffAccountFirestore(input: {
       id: key,
       name: validated.name,
       username: finalUsername,
-      email: finalEmail,
+      email: actualAuthEmail,
       firebaseLinked: Boolean(createdUid),
       role: validated.role,
       isPrimaryAdmin: false,
@@ -889,7 +1011,7 @@ export async function createStaffAccountFirestore(input: {
 
 export async function updateStaffAccountFirestore(
   accountId: string,
-  patch: { name?: string; role?: StaffRole },
+  patch: { name?: string; username?: string; password?: string; role?: StaffRole },
 ): Promise<StaffAccountView> {
   const caller = await resolveCallerProfile();
   if (caller.role !== "admin") {
@@ -905,54 +1027,200 @@ export async function updateStaffAccountFirestore(
     const data = accountSnap.data();
     const uid = String(data["uid"] ?? "");
     const email = String(data["email"] ?? "");
-    const username = String(data["username"] ?? "") || deriveUsernameFromEmail(email);
+    const existingUsername = normalizeEmail(
+      String(data["username"] ?? "") || deriveUsernameFromEmail(email),
+    );
     const isPrimary = data["isPrimaryAdmin"] === true;
     const mosqueId = typeof data["mosqueId"] === "string" ? data["mosqueId"] : null;
+    const existingRole: StaffRole = data["role"] === "admin" ? "admin" : "teacher";
 
-    if (!caller.isPrimaryAdmin && (isPrimary || mosqueId !== caller.mosqueId)) {
-      throw new ApiError("لا تملك صلاحية تعديل هذا الحساب", 403);
+    if (!canEditStaffAccount(caller, { role: existingRole, isPrimaryAdmin: isPrimary, mosqueId })) {
+      throw new ApiError(
+        !caller.isPrimaryAdmin && existingRole !== "teacher"
+          ? "المدير الفرعي يمكنه تعديل حسابات المعلمين فقط"
+          : "لا تملك صلاحية تعديل هذا الحساب",
+        403,
+      );
     }
 
     const nextName = patch.name !== undefined ? patch.name : String(data["name"] ?? "");
-    const nextRole: StaffRole =
-      patch.role !== undefined ? patch.role : data["role"] === "admin" ? "admin" : "teacher";
+    const nextUsername =
+      patch.username !== undefined ? normalizeEmail(patch.username) : existingUsername;
+    const nextRole: StaffRole = patch.role !== undefined ? patch.role : existingRole;
+    const newPassword = patch.password ?? "";
+    const hasNewPassword = newPassword.length > 0;
+
+    if (!caller.isPrimaryAdmin && nextRole !== existingRole) {
+      throw new ApiError("تغيير الدور متاح للمدير الأساسي فقط", 403);
+    }
+    if (hasNewPassword && !newPassword.trim()) {
+      throw new Error("كلمة المرور يجب أن تكون 6 أحرف على الأقل");
+    }
 
     const validated = validateStaffAccountInput({
       name: nextName,
-      username: loginToEmail(username),
+      username: nextUsername,
+      ...(hasNewPassword ? { password: newPassword } : {}),
       role: nextRole,
-      requirePassword: false,
+      requirePassword: hasNewPassword,
     });
     if (!validated.ok) {
       throw new Error(validated.error);
     }
 
     const bootstrapAdminUid = await fetchBootstrapAdminUid();
-    if (
-      (isPrimary || (uid && bootstrapAdminUid && uid === bootstrapAdminUid)) &&
-      validated.role !== "admin"
-    ) {
-      throw new Error("لا يمكن تغيير دور المدير الأساسي");
+    const isBootstrapTarget =
+      isPrimary || Boolean(uid && bootstrapAdminUid && uid === bootstrapAdminUid);
+    if (isBootstrapTarget) {
+      if (validated.role !== "admin") {
+        throw new Error("لا يمكن تغيير دور المدير الأساسي");
+      }
+      if (validated.username !== existingUsername || hasNewPassword) {
+        throw new Error("لا يمكن تعديل اسم المستخدم أو كلمة المرور لحساب المدير الأساسي من هنا");
+      }
     }
     if (uid && uid === caller.uid && validated.role !== "admin") {
       throw new Error("لا يمكنك إلغاء صلاحية الإدارة عن حسابك الحالي");
     }
 
+    const usernameChanged = validated.username !== existingUsername;
+    if (usernameChanged) {
+      await assertUsernameAvailable(validated.username, mosqueId, {
+        excludeAccountId: accountId,
+        excludeUid: uid,
+        isPrimaryCaller: caller.isPrimaryAdmin,
+      });
+    }
+
+    const oldAliasKey = usernameDocKey(existingUsername);
+    const newAliasKey = usernameDocKey(validated.username);
+
+    if (hasNewPassword) {
+      if (!mosqueId) {
+        throw new ApiError("تعذّر تحديث كلمة المرور لحساب غير مرتبط بمسجد", 400);
+      }
+
+      const newAuthEmail = buildRotatedAuthEmail(validated.username);
+      let newUid = "";
+      try {
+        newUid = await createManagedStaffAuthUser({
+          email: newAuthEmail,
+          password: newPassword,
+          name: validated.name,
+        });
+      } catch (authErr) {
+        const code = extractErrorCode(authErr);
+        if (code === "auth/operation-not-allowed") {
+          throw new Error(
+            "تسجيل الدخول بكلمة المرور غير مفعّل في Firebase؛ فعّل مزود Email/Password من إعدادات Firebase Console",
+          );
+        }
+        if (code === "auth/weak-password") {
+          throw new Error("كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل");
+        }
+        throw new Error("تعذّر تحديث كلمة المرور لهذا الحساب");
+      }
+
+      const newAccountId = emailDocKey(newAuthEmail);
+      const [oldProfileSnap, oldAliasSnap] = await Promise.all([
+        uid && uid !== newUid ? getDoc(doc(db, "staff_profiles", uid)).catch(() => null) : null,
+        usernameChanged && oldAliasKey && oldAliasKey !== newAliasKey
+          ? getDoc(doc(db, "login_aliases", oldAliasKey)).catch(() => null)
+          : null,
+      ]);
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, "staff_accounts", newAccountId), {
+        name: validated.name,
+        email: newAuthEmail,
+        username: validated.username,
+        role: validated.role,
+        isPrimaryAdmin: false,
+        mosqueId,
+        uid: newUid,
+        status: "active",
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdByUid: caller.uid,
+      });
+      batch.set(doc(db, "staff_profiles", newUid), {
+        uid: newUid,
+        email: newAuthEmail,
+        username: validated.username,
+        name: validated.name,
+        role: validated.role,
+        isPrimaryAdmin: false,
+        mosqueId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, "login_aliases", newAliasKey), {
+        username: validated.username,
+        authEmail: newAuthEmail,
+        uid: newUid,
+        mosqueId,
+        isPrimaryAdmin: false,
+        updatedAt: serverTimestamp(),
+        updatedByUid: caller.uid,
+      });
+      batch.delete(doc(db, "staff_accounts", accountId));
+      if (oldProfileSnap?.exists()) {
+        batch.delete(oldProfileSnap.ref);
+      }
+      if (oldAliasSnap?.exists()) {
+        batch.delete(oldAliasSnap.ref);
+      }
+      await runWithRetry(() => batch.commit());
+
+      const nowIso = new Date().toISOString();
+      return {
+        id: newAccountId,
+        name: validated.name,
+        username: validated.username,
+        email: newAuthEmail,
+        firebaseLinked: true,
+        role: validated.role,
+        isPrimaryAdmin: false,
+        mosqueId,
+        createdAt: toIsoString(data["createdAt"]),
+        updatedAt: nowIso,
+      };
+    }
+
+    const [profileSnap, oldAliasSnap] = await Promise.all([
+      uid ? getDoc(doc(db, "staff_profiles", uid)).catch(() => null) : null,
+      usernameChanged && oldAliasKey && oldAliasKey !== newAliasKey
+        ? getDoc(doc(db, "login_aliases", oldAliasKey)).catch(() => null)
+        : null,
+    ]);
+
     const batch = writeBatch(db);
     batch.update(doc(db, "staff_accounts", accountId), {
       name: validated.name,
+      username: validated.username,
       role: validated.role,
       updatedAt: serverTimestamp(),
     });
-    if (uid) {
-      const profileRef = doc(db, "staff_profiles", uid);
-      const profileSnap = await getDoc(profileRef);
-      if (profileSnap.exists()) {
-        batch.update(profileRef, {
-          name: validated.name,
-          role: validated.role,
-          updatedAt: serverTimestamp(),
-        });
+    if (profileSnap?.exists()) {
+      batch.update(profileSnap.ref, {
+        name: validated.name,
+        username: validated.username,
+        role: validated.role,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (!isPrimary && mosqueId && uid) {
+      batch.set(doc(db, "login_aliases", newAliasKey), {
+        username: validated.username,
+        authEmail: email,
+        uid,
+        mosqueId,
+        isPrimaryAdmin: false,
+        updatedAt: serverTimestamp(),
+        updatedByUid: caller.uid,
+      });
+      if (oldAliasSnap?.exists()) {
+        batch.delete(oldAliasSnap.ref);
       }
     }
     await runWithRetry(() => batch.commit());
@@ -961,7 +1229,7 @@ export async function updateStaffAccountFirestore(
     return {
       id: accountId,
       name: validated.name,
-      username,
+      username: validated.username,
       email,
       firebaseLinked: Boolean(uid),
       role: validated.role,
@@ -973,7 +1241,13 @@ export async function updateStaffAccountFirestore(
   } catch (err) {
     if (
       err instanceof ApiError ||
-      (err instanceof Error && err.message.includes("المدير الأساسي"))
+      (err instanceof Error &&
+        (err.message.includes("المدير") ||
+          err.message.includes("مسجّل") ||
+          err.message.includes("كلمة المرور") ||
+          err.message.includes("اسم المستخدم") ||
+          err.message.includes("الاسم") ||
+          err.message.includes("صلاحية")))
     ) {
       throw err;
     }
@@ -995,8 +1269,13 @@ export async function deleteStaffAccountFirestore(accountId: string): Promise<vo
     }
     const data = snap.data();
     const uid = String(data["uid"] ?? "");
+    const email = String(data["email"] ?? "");
+    const existingUsername = normalizeEmail(
+      String(data["username"] ?? "") || deriveUsernameFromEmail(email),
+    );
     const isPrimary = data["isPrimaryAdmin"] === true;
     const mosqueId = typeof data["mosqueId"] === "string" ? data["mosqueId"] : null;
+    const existingRole: StaffRole = data["role"] === "admin" ? "admin" : "teacher";
 
     if (isPrimary) {
       throw new Error("لا يمكن حذف حساب المدير الأساسي");
@@ -1004,18 +1283,43 @@ export async function deleteStaffAccountFirestore(accountId: string): Promise<vo
     if (uid && uid === caller.uid) {
       throw new Error("لا يمكنك حذف حسابك الحالي");
     }
-    if (!caller.isPrimaryAdmin && mosqueId !== caller.mosqueId) {
-      throw new ApiError("لا تملك صلاحية حذف هذا الحساب", 403);
+    if (
+      !canDeleteStaffAccount(caller, {
+        uid,
+        role: existingRole,
+        isPrimaryAdmin: isPrimary,
+        mosqueId,
+      })
+    ) {
+      throw new ApiError(
+        !caller.isPrimaryAdmin && existingRole !== "teacher"
+          ? "المدير الفرعي يمكنه حذف حسابات المعلمين فقط"
+          : "لا تملك صلاحية حذف هذا الحساب",
+        403,
+      );
     }
+
+    const aliasKey = usernameDocKey(existingUsername);
+    const aliasRef = aliasKey ? doc(db, "login_aliases", aliasKey) : null;
+    const chatRef =
+      uid && mosqueId ? doc(db, "assistant_chats", assistantChatDocId(uid, mosqueId)) : null;
+
+    const [profileSnap, aliasSnap, chatSnap] = await Promise.all([
+      uid ? getDoc(doc(db, "staff_profiles", uid)).catch(() => null) : null,
+      aliasRef ? getDoc(aliasRef).catch(() => null) : null,
+      chatRef ? getDoc(chatRef).catch(() => null) : null,
+    ]);
 
     const batch = writeBatch(db);
     batch.delete(doc(db, "staff_accounts", accountId));
-    if (uid) {
-      const profileRef = doc(db, "staff_profiles", uid);
-      const profileSnap = await getDoc(profileRef);
-      if (profileSnap.exists()) {
-        batch.delete(profileRef);
-      }
+    if (profileSnap?.exists()) {
+      batch.delete(profileSnap.ref);
+    }
+    if (aliasSnap?.exists() && aliasRef) {
+      batch.delete(aliasRef);
+    }
+    if (chatSnap?.exists() && chatRef) {
+      batch.delete(chatRef);
     }
     await runWithRetry(() => batch.commit());
   } catch (err) {
