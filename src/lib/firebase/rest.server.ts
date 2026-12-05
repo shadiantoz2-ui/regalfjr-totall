@@ -211,29 +211,82 @@ export async function getFirestoreDocRest(
   return decodeFirestoreDoc(doc);
 }
 
+export function buildRunQueryEndpoint(collectionPath: string): {
+  url: string;
+  collectionId: string;
+} {
+  const segments = collectionPath.split("/").filter(Boolean);
+  const collectionIdRaw = segments.pop() ?? "";
+  let collectionId = collectionIdRaw;
+  try {
+    collectionId = decodeURIComponent(collectionIdRaw);
+  } catch {
+    collectionId = collectionIdRaw;
+  }
+  const encodedParents = segments.map((segment) => {
+    try {
+      return encodeURIComponent(decodeURIComponent(segment));
+    } catch {
+      return encodeURIComponent(segment);
+    }
+  });
+  const base = firestoreDocBaseUrl();
+  const url =
+    encodedParents.length > 0 ? `${base}/${encodedParents.join("/")}:runQuery` : `${base}:runQuery`;
+  return { url, collectionId };
+}
+
 export async function listFirestoreCollectionRest(
   idToken: string,
   collectionPath: string,
 ): Promise<(Record<string, unknown> & { id: string })[]> {
+  const { url, collectionId } = buildRunQueryEndpoint(collectionPath);
+  if (!collectionId) return [];
+
+  const pageSize = 1000;
   const all: (Record<string, unknown> & { id: string })[] = [];
-  let pageToken = "";
+  let lastDocName: string | null = null;
+
   for (;;) {
-    const url = new URL(`${firestoreDocBaseUrl()}/${collectionPath}`);
-    url.searchParams.set("pageSize", "300");
-    if (pageToken) url.searchParams.set("pageToken", pageToken);
-    const res = await fetch(url.toString(), {
-      headers: { Authorization: `Bearer ${idToken}` },
+    const structuredQuery: Record<string, unknown> = {
+      from: [{ collectionId }],
+      orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
+      limit: pageSize,
+    };
+    if (lastDocName) {
+      structuredQuery["startAt"] = {
+        values: [{ referenceValue: lastDocName }],
+        before: false,
+      };
+    }
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ structuredQuery }),
     });
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
       console.error(`Firestore REST LIST ${collectionPath} failed (${res.status}):`, detail);
       throw new Error(`Firestore REST LIST ${collectionPath} failed: ${res.status}`);
     }
-    const data = (await res.json()) as { documents?: FirestoreDoc[]; nextPageToken?: string };
-    for (const d of data.documents ?? []) all.push(decodeFirestoreDoc(d));
-    if (!data.nextPageToken) break;
-    pageToken = data.nextPageToken;
+
+    const rows = (await res.json()) as Array<{ document?: FirestoreDoc }>;
+    const docs = Array.isArray(rows)
+      ? rows.map((row) => row.document).filter((d): d is FirestoreDoc => Boolean(d))
+      : [];
+    for (const d of docs) {
+      all.push(decodeFirestoreDoc(d));
+    }
+    if (docs.length < pageSize) break;
+    const lastDoc = docs[docs.length - 1];
+    if (!lastDoc?.name || lastDoc.name === lastDocName) break;
+    lastDocName = lastDoc.name;
   }
+
   return all;
 }
 
