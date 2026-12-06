@@ -8,17 +8,20 @@ import { NoMosqueSelectedCard } from "@/components/NoMosqueSelectedCard";
 import { VoiceNamePicker } from "@/components/VoiceNamePicker";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api-client";
-import { formatDateLong, localDateKey } from "@/lib/arabic";
+import { cleanDisplayName, formatDateLong, localDateKey } from "@/lib/arabic";
 import {
   addStudentAndRecordAttendance,
   dayAttendanceQuery,
   deleteAttendance,
   myDayRecordingsQuery,
   recordAttendance,
+  renameStudent,
   studentsQuery,
   teacherEntryQuery,
+  type DayRow,
 } from "@/lib/data";
 import { getActiveMosqueId, useActiveMosqueId } from "@/lib/mosque-context";
+import type { StaffRecordingItem, Student } from "@/lib/types";
 
 export const Route = createFileRoute("/_authenticated/checkin")({
   head: () => ({
@@ -161,6 +164,60 @@ function CheckIn() {
                 } catch (err) {
                   if (err instanceof ApiError && err.status === 403) {
                     void qc.invalidateQueries({ queryKey: ["teacher-entry"] });
+                    toast.error(err.message);
+                  }
+                  throw err;
+                }
+              }}
+              onRenameStudent={async (student, nextName) => {
+                try {
+                  const res = await renameStudent(student.id, nextName);
+                  if (res.status !== "renamed") return res;
+                  const updatedName = cleanDisplayName(nextName);
+                  const updatedStudent: Student = { ...student, full_name: updatedName };
+                  if (activeMosqueId) {
+                    qc.setQueryData<Student[]>(["students", activeMosqueId], (old) =>
+                      old
+                        ? old.map((item) => (item.id === student.id ? updatedStudent : item))
+                        : old,
+                    );
+                    qc.setQueryData<DayRow[]>(["attendance", activeMosqueId, today], (old) =>
+                      old
+                        ? old.map((row) =>
+                            row.student_id === student.id
+                              ? { ...row, full_name: updatedName }
+                              : row,
+                          )
+                        : old,
+                    );
+                    qc.setQueryData<StaffRecordingItem[]>(
+                      ["my-day-recordings", activeMosqueId, today],
+                      (old) =>
+                        old
+                          ? old.map((row) =>
+                              row.studentId === student.id
+                                ? { ...row, studentName: updatedName }
+                                : row,
+                            )
+                          : old,
+                    );
+                  }
+                  void qc.invalidateQueries({
+                    queryKey: ["student-attendance"],
+                    refetchType: "inactive",
+                  });
+                  void qc.invalidateQueries({
+                    queryKey: ["public-results"],
+                    refetchType: "inactive",
+                  });
+                  void qc.invalidateQueries({
+                    queryKey: ["platform-overview"],
+                    refetchType: "inactive",
+                  });
+                  toast.success(`تم تعديل الاسم إلى ${updatedName}`);
+                  return { status: "renamed", student: updatedStudent };
+                } catch (err) {
+                  if (err instanceof ApiError && err.status === 403) {
                     toast.error(err.message);
                   }
                   throw err;

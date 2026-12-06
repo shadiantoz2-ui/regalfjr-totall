@@ -34,6 +34,7 @@ import {
   canRoleEnterData,
   computePublicLeaderboard,
   emailDocKey,
+  formatAttendanceRecorderLabel,
   normalizeEmail,
   normalizePastAttendanceDates,
   STAFF_LIMITS,
@@ -1964,12 +1965,15 @@ export async function fetchAllAttendanceFirestore(
   }
 }
 
+export type RecordAttendanceResult =
+  { status: "recorded" } | { status: "duplicate"; recordedByName: string };
+
 export async function recordAttendanceFirestore(
   qc: QueryClient,
   mosqueId: string,
   student: Student,
   date: string,
-): Promise<"recorded" | "duplicate"> {
+): Promise<RecordAttendanceResult> {
   const caller = await resolveCallerProfile();
   await assertMosqueTeacherEntryAllowed(mosqueId, caller.role, qc);
 
@@ -1978,12 +1982,27 @@ export async function recordAttendanceFirestore(
   const ref = doc(db, "mosques", mosqueId, "attendance", docId);
 
   const cachedDay = qc.getQueryData<DayRow[]>(["attendance", mosqueId, date]);
-  if (cachedDay?.some((r) => r.id === docId || r.student_id === student.id)) {
-    return "duplicate";
+  const cachedDayMatch = cachedDay?.find((r) => r.id === docId || r.student_id === student.id);
+  if (cachedDayMatch) {
+    if (cachedDayMatch.recorded_by_name?.trim()) {
+      return {
+        status: "duplicate",
+        recordedByName: formatAttendanceRecorderLabel(cachedDayMatch.recorded_by_name),
+      };
+    }
+    const existingSnap = await getDoc(ref).catch(() => null);
+    return {
+      status: "duplicate",
+      recordedByName: formatAttendanceRecorderLabel(existingSnap?.data()?.["recorded_by_name"]),
+    };
   }
   const cachedMine = qc.getQueryData<StaffRecordingItem[]>(["my-day-recordings", mosqueId, date]);
-  if (cachedMine?.some((r) => r.id === docId || r.studentId === student.id)) {
-    return "duplicate";
+  const cachedMineMatch = cachedMine?.find((r) => r.id === docId || r.studentId === student.id);
+  if (cachedMineMatch) {
+    return {
+      status: "duplicate",
+      recordedByName: formatAttendanceRecorderLabel(cachedMineMatch.teacherName || caller.name),
+    };
   }
 
   try {
@@ -2004,7 +2023,10 @@ export async function recordAttendanceFirestore(
       // Existing doc fails allow update: if false -> check if already recorded today
       const checkSnap = await getDoc(ref).catch(() => null);
       if (checkSnap?.exists()) {
-        return "duplicate";
+        return {
+          status: "duplicate",
+          recordedByName: formatAttendanceRecorderLabel(checkSnap.data()["recorded_by_name"]),
+        };
       }
       await verifyTeacherEntryNotBlocked(mosqueId, caller.role);
       throw writeErr;
@@ -2041,7 +2063,7 @@ export async function recordAttendanceFirestore(
         : old,
     );
     schedulePublicResultsSync(mosqueId);
-    return "recorded";
+    return { status: "recorded" };
   } catch (err) {
     if (err instanceof ApiError) throw err;
     handleFirestoreError(err, OperationType.CREATE, path);

@@ -5,7 +5,6 @@ import {
   CalendarDays,
   Download,
   FileSpreadsheet,
-  History,
   Loader2,
   Search,
   Trash2,
@@ -16,17 +15,14 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { ExcelAttendanceUploadCard } from "@/components/ExcelAttendanceUploadCard";
 import { NoMosqueSelectedCard } from "@/components/NoMosqueSelectedCard";
-import { VoiceNamePicker } from "@/components/VoiceNamePicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatDateLong, localDateKey, normalizeName } from "@/lib/arabic";
 import {
-  addStudentAndRecordAttendance,
   dayAttendanceQuery,
   deleteAttendance,
   fetchAllAttendance,
-  recordAttendance,
   studentsQuery,
 } from "@/lib/data";
 import { formatAttendanceRecorderLabel } from "@/lib/firebase/domain";
@@ -38,12 +34,12 @@ export const Route = createFileRoute("/_authenticated/records")({
       { title: "سجل الحضور والتحميل — رجال الفجر" },
       {
         name: "description",
-        content: "تسجيل حضور بتاريخ سابق وتحميل بيانات حضور الطلاب في ملف Excel.",
+        content: "عرض حضور يوم محدد وتحميل ورفع بيانات حضور الطلاب في ملف Excel.",
       },
       { property: "og:title", content: "سجل الحضور والتحميل — رجال الفجر" },
       {
         property: "og:description",
-        content: "تسجيل حضور بتاريخ سابق وتحميل بيانات حضور الطلاب في ملف Excel.",
+        content: "عرض حضور يوم محدد وتحميل ورفع بيانات حضور الطلاب في ملف Excel.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -110,7 +106,6 @@ function RecordsPage() {
   const qc = useQueryClient();
 
   const [today, setToday] = useState("");
-  const [pastDate, setPastDate] = useState("");
   const [viewDate, setViewDate] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -118,10 +113,7 @@ function RecordsPage() {
 
   useEffect(() => {
     const t = localDateKey();
-    const y = new Date();
-    y.setDate(y.getDate() - 1);
     setToday(t);
-    setPastDate(localDateKey(y));
     setViewDate(t);
   }, []);
 
@@ -197,53 +189,6 @@ function RecordsPage() {
           </section>
 
           <ExcelAttendanceUploadCard existingStudents={students} />
-
-          <section className="mt-6">
-            <div className="mb-4 rounded-[2rem] p-6 surface">
-              <h2 className="font-display flex items-center gap-2 text-2xl">
-                <History className="size-6 text-primary" /> تسجيل حضور بتاريخ سابق
-              </h2>
-              <div className="mt-4">
-                <DateField
-                  id="past"
-                  label="تاريخ الحضور"
-                  value={pastDate}
-                  onChange={setPastDate}
-                  max={today}
-                />
-                {pastDate && (
-                  <p className="mt-2 text-center text-sm text-primary">
-                    {formatDateLong(pastDate)}
-                  </p>
-                )}
-              </div>
-            </div>
-            {pastDate && (
-              <VoiceNamePicker
-                key={`${activeMosqueId}-${pastDate}`}
-                students={students}
-                prompt="اضغط وقل اسم الطالب وكنيته"
-                successText={(n) => `تم تسجيل حضور ${n} بتاريخ ${pastDate}`}
-                duplicateText={(n) => `${n} مسجّل حضوره مسبقاً بتاريخ ${pastDate}`}
-                onConfirm={(s) => recordAttendance(qc, s, pastDate)}
-                onRegister={async (name) => {
-                  const res = await addStudentAndRecordAttendance(qc, name, pastDate);
-                  void qc.invalidateQueries({ queryKey: ["students"], refetchType: "none" });
-                  void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "none" });
-                  void qc.invalidateQueries({
-                    queryKey: ["public-results"],
-                    refetchType: "inactive",
-                  });
-                  void qc.invalidateQueries({
-                    queryKey: ["platform-overview"],
-                    refetchType: "inactive",
-                  });
-                  if (res.status === "invalid") throw new Error("invalid");
-                  return res;
-                }}
-              />
-            )}
-          </section>
 
           <section className="mt-6 rounded-[2rem] p-6 surface">
             <h2 className="font-display flex items-center gap-2 text-2xl">

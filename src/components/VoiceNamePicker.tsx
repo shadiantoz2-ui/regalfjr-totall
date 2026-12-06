@@ -9,6 +9,7 @@ import {
   RefreshCw,
   RotateCcw,
   Square,
+  UserCheck,
   UserPlus,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -57,10 +58,18 @@ function getSpeechRecognitionCtor(): BrowserSpeechCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-export type ConfirmResult = "recorded" | "duplicate";
+export type ConfirmResult =
+  | "recorded"
+  | "duplicate"
+  | { status: "recorded" }
+  | { status: "duplicate"; recordedByName?: string };
 export type RegisterResult =
   | { status: "created"; student: Student; attendanceRecorded?: boolean }
   | { status: "duplicate"; student: Student | null };
+export type RenameMatchResult =
+  | { status: "renamed"; student?: Student }
+  | { status: "invalid" }
+  | { status: "duplicate"; existing: string };
 
 type Phase =
   | { kind: "idle" }
@@ -69,7 +78,7 @@ type Phase =
   | { kind: "result"; heard: string; matches: NameMatch<Student>[] }
   | { kind: "saving"; name: string }
   | { kind: "done"; name: string }
-  | { kind: "duplicate"; name: string; reason: "attendance" | "student" }
+  | { kind: "duplicate"; name: string; reason: "attendance" | "student"; recordedByName?: string }
   | {
       kind: "error";
       message: string;
@@ -85,6 +94,7 @@ type Props = {
   students: Student[];
   onConfirm: (student: Student) => Promise<ConfirmResult>;
   onRegister: (name: string) => Promise<RegisterResult>;
+  onRenameStudent?: (student: Student, nextName: string) => Promise<RenameMatchResult>;
   prompt?: string;
   successText?: (name: string) => string;
   duplicateText?: (name: string) => string;
@@ -95,6 +105,7 @@ export function VoiceNamePicker({
   students,
   onConfirm,
   onRegister,
+  onRenameStudent,
   prompt = "اضغط على الزر وقل اسمك وكنيتك",
   successText = (n) => `تم تسجيل حضور ${n}`,
   duplicateText = (n) => `${n} مسجّل حضوره مسبقاً`,
@@ -106,6 +117,10 @@ export function VoiceNamePicker({
   const [newName, setNewName] = useState("");
   const [editingHeard, setEditingHeard] = useState(false);
   const [heardError, setHeardError] = useState("");
+  const [editingMatch, setEditingMatch] = useState(false);
+  const [matchName, setMatchName] = useState("");
+  const [matchError, setMatchError] = useState("");
+  const [savingMatch, setSavingMatch] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [level, setLevel] = useState(0);
   const [liveHeard, setLiveHeard] = useState("");
@@ -155,7 +170,7 @@ export function VoiceNamePicker({
   useEffect(() => {
     if (!autoReset) return undefined;
     if (phase.kind === "duplicate") {
-      const t = window.setTimeout(() => setPhase({ kind: "idle" }), 3000);
+      const t = window.setTimeout(() => setPhase({ kind: "idle" }), 4500);
       return () => window.clearTimeout(t);
     }
     return undefined;
@@ -203,6 +218,10 @@ export function VoiceNamePicker({
     setNewName(bestHeard);
     setEditingHeard(false);
     setHeardError("");
+    setEditingMatch(false);
+    setMatchName("");
+    setMatchError("");
+    setSavingMatch(false);
     setPhase({ kind: "result", heard: bestHeard, matches: bestMatches });
   };
 
@@ -543,14 +562,28 @@ export function VoiceNamePicker({
   };
 
   const confirm = async (student: Student) => {
-    if (inFlightSaveRef.current) return;
+    if (inFlightSaveRef.current || savingMatch) return;
     inFlightSaveRef.current = true;
+    setEditingMatch(false);
+    setMatchError("");
     setPhase({ kind: "saving", name: student.full_name });
     try {
       const res = await onConfirm(student);
+      const isDuplicate =
+        res === "duplicate" ||
+        (typeof res === "object" && res !== null && res.status === "duplicate");
+      const recordedByName =
+        typeof res === "object" && res !== null && res.status === "duplicate"
+          ? res.recordedByName
+          : undefined;
       setPhase(
-        res === "duplicate"
-          ? { kind: "duplicate", name: student.full_name, reason: "attendance" }
+        isDuplicate
+          ? {
+              kind: "duplicate",
+              name: student.full_name,
+              reason: "attendance",
+              ...(recordedByName ? { recordedByName } : {}),
+            }
           : { kind: "done", name: student.full_name },
       );
     } catch {
@@ -560,8 +593,54 @@ export function VoiceNamePicker({
     }
   };
 
+  const saveMatchRename = async (e: FormEvent) => {
+    e.preventDefault();
+    if (phase.kind !== "result" || !phase.matches[0] || !onRenameStudent || savingMatch) return;
+    const targetStudent = phase.matches[0].item;
+    const clean = cleanDisplayName(matchName);
+    if (clean.split(" ").length < 2) {
+      setMatchError("اكتب الاسم والكنية على الأقل");
+      return;
+    }
+    if (clean === targetStudent.full_name) {
+      setEditingMatch(false);
+      setMatchError("");
+      return;
+    }
+    setSavingMatch(true);
+    setMatchError("");
+    try {
+      const res = await onRenameStudent(targetStudent, clean);
+      if (res.status === "invalid") {
+        setMatchError("اكتب الاسم والكنية على الأقل");
+        return;
+      }
+      if (res.status === "duplicate") {
+        setMatchError(`اسم مكرر: «${res.existing}» موجود مسبقاً`);
+        return;
+      }
+      const updatedStudent = res.student ?? { ...targetStudent, full_name: clean };
+      setPhase((prev) =>
+        prev.kind === "result"
+          ? {
+              ...prev,
+              matches: prev.matches.map((m, idx) =>
+                idx === 0 ? { ...m, item: updatedStudent } : m,
+              ),
+            }
+          : prev,
+      );
+      setEditingMatch(false);
+      setMatchError("");
+    } catch {
+      setMatchError("تعذّر تعديل الاسم، حاول مرة أخرى");
+    } finally {
+      setSavingMatch(false);
+    }
+  };
+
   const registerName = async (rawName: string) => {
-    if (inFlightSaveRef.current) return;
+    if (inFlightSaveRef.current || savingMatch) return;
     const name = cleanDisplayName(rawName);
     if (name.split(" ").length < 2) {
       setEditingHeard(true);
@@ -570,6 +649,8 @@ export function VoiceNamePicker({
     }
     inFlightSaveRef.current = true;
     setHeardError("");
+    setEditingMatch(false);
+    setMatchError("");
     setPhase({ kind: "saving", name });
     try {
       const res = await onRegister(name);
@@ -607,6 +688,10 @@ export function VoiceNamePicker({
   const reset = () => {
     setEditingHeard(false);
     setHeardError("");
+    setEditingMatch(false);
+    setMatchName("");
+    setMatchError("");
+    setSavingMatch(false);
     setLiveHeard("");
     lastAudioFileRef.current = null;
     setPhase({ kind: "idle" });
@@ -787,21 +872,96 @@ export function VoiceNamePicker({
                 </form>
               )}
 
-              <div className="mx-auto mt-6 max-w-md rounded-3xl border border-primary/40 bg-primary/10 p-6">
+              <div className="relative mx-auto mt-6 max-w-md rounded-3xl border border-primary/40 bg-primary/10 p-6">
+                {onRenameStudent && phase.matches[0] && (
+                  <button
+                    type="button"
+                    disabled={savingMatch}
+                    onClick={() => {
+                      const current = phase.matches[0]?.item;
+                      if (!current) return;
+                      setEditingHeard(false);
+                      setMatchName(current.full_name);
+                      setMatchError("");
+                      setEditingMatch((v) => !v);
+                    }}
+                    aria-label={`تعديل اسم ${phase.matches[0].item.full_name}`}
+                    title="تعديل الاسم قبل تسجيل الحضور"
+                    className="absolute top-3.5 left-3.5 grid size-10 cursor-pointer place-items-center rounded-full border border-primary/45 bg-background/75 text-primary shadow-sm transition-colors hover:border-primary hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Pencil className="size-4" />
+                  </button>
+                )}
                 <p className="text-sm text-muted-foreground">هل أنت</p>
-                <p className="font-display mt-2 text-3xl text-gradient-gold md:text-4xl">
+                <p className="font-display mt-2 px-8 text-3xl text-gradient-gold md:text-4xl">
                   {phase.matches[0]?.item.full_name}
                 </p>
               </div>
+
+              {editingMatch && phase.matches[0] && (
+                <form
+                  onSubmit={saveMatchRename}
+                  className="mx-auto mt-4 max-w-md animate-rise rounded-2xl border border-primary/35 bg-background/45 p-4"
+                >
+                  <p className="mb-2 text-xs text-muted-foreground">
+                    تعديل اسم الطالب قبل تسجيل الحضور له:
+                  </p>
+                  <Input
+                    autoFocus
+                    value={matchName}
+                    onChange={(e) => {
+                      setMatchName(e.target.value);
+                      setMatchError("");
+                    }}
+                    placeholder="اكتب الاسم والكنية"
+                    aria-label="تعديل اسم الطالب الموجود قبل تسجيل الحضور"
+                    className="h-11 rounded-xl bg-background/60 text-center text-base"
+                  />
+                  {matchError && (
+                    <p role="alert" className="mt-2 text-xs text-destructive">
+                      {matchError}
+                    </p>
+                  )}
+                  <div className="mt-3 grid grid-cols-2 gap-2.5">
+                    <Button
+                      type="submit"
+                      variant="gold"
+                      size="lg"
+                      disabled={savingMatch || cleanDisplayName(matchName).split(" ").length < 2}
+                    >
+                      {savingMatch ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <Check className="size-4" />
+                      )}
+                      حفظ الاسم
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="glass"
+                      size="lg"
+                      disabled={savingMatch}
+                      onClick={() => {
+                        setEditingMatch(false);
+                        setMatchError("");
+                      }}
+                    >
+                      إلغاء
+                    </Button>
+                  </div>
+                </form>
+              )}
+
               <div className="mt-6 grid grid-cols-2 gap-3 sm:mx-auto sm:max-w-md">
                 <Button
                   variant="success"
                   size="xl"
+                  disabled={savingMatch}
                   onClick={() => phase.matches[0] && confirm(phase.matches[0].item)}
                 >
                   <Check className="size-5" /> تم
                 </Button>
-                <Button variant="glass" size="xl" onClick={reset}>
+                <Button variant="glass" size="xl" disabled={savingMatch} onClick={reset}>
                   <RotateCcw className="size-5" /> إعادة
                 </Button>
               </div>
@@ -945,9 +1105,20 @@ export function VoiceNamePicker({
               ? duplicateText(phase.name)
               : `${phase.name} موجود مسبقاً`}
           </p>
-          <Button variant="destructive" className="mt-6" onClick={reset}>
-            حسناً
-          </Button>
+          {phase.reason === "attendance" && phase.recordedByName && (
+            <div className="mx-auto mt-3 inline-flex items-center gap-2 rounded-2xl border border-destructive/40 bg-background/60 px-4 py-2 text-sm text-foreground">
+              <UserCheck className="size-4 text-primary" />
+              <span>
+                سجّل له الحضور:{" "}
+                <strong className="font-semibold text-primary">{phase.recordedByName}</strong>
+              </span>
+            </div>
+          )}
+          <div className="mt-6">
+            <Button variant="destructive" onClick={reset}>
+              حسناً
+            </Button>
+          </div>
         </div>
       )}
 

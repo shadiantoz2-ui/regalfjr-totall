@@ -43,6 +43,7 @@ import {
   updateMosqueFirestore,
   updateStaffAccountFirestore,
   type DayRow,
+  type RecordAttendanceResult,
 } from "./firebase/firestore-api";
 import { getActiveMosqueId, setActiveMosqueId } from "./mosque-context";
 import type {
@@ -57,7 +58,7 @@ import type {
   Student,
 } from "./types";
 
-export type { DayRow };
+export type { DayRow, RecordAttendanceResult };
 
 export type RenameResult =
   { status: "renamed" | "invalid" } | { status: "duplicate"; existing: string };
@@ -384,9 +385,9 @@ export async function recordAttendance(
   qc: QueryClient,
   student: Student,
   date: string,
-): Promise<"recorded" | "duplicate"> {
+): Promise<RecordAttendanceResult> {
   const mosqueId = requireClientMosqueId();
-  const status = await recordAttendanceFirestore(qc, mosqueId, student, date);
+  const result = await recordAttendanceFirestore(qc, mosqueId, student, date);
 
   // attendance & my-day-recordings were already optimistically updated inside recordAttendanceFirestore
   void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "none" });
@@ -394,7 +395,7 @@ export async function recordAttendance(
   void qc.invalidateQueries({ queryKey: ["student-attendance"], refetchType: "inactive" });
   void qc.invalidateQueries({ queryKey: ["public-results"], refetchType: "inactive" });
   void qc.invalidateQueries({ queryKey: ["platform-overview"], refetchType: "inactive" });
-  return status;
+  return result;
 }
 
 export async function recordAttendanceBulk(

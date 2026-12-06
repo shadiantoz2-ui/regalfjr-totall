@@ -370,4 +370,112 @@ describe("VoiceNamePicker", () => {
     });
     expect(screen.queryByText(/اسمح للموقع باستخدامه/)).not.toBeInTheDocument();
   });
+
+  it("shows a circular edit button on matched existing students and renames before confirming attendance", async () => {
+    const onConfirm = vi.fn().mockResolvedValue("recorded");
+    const onRenameStudent = vi.fn().mockResolvedValue({
+      status: "renamed",
+      student: { id: "1", full_name: "محمد أحمد علي العتيبي", created_at: "2026-01-01T00:00:00Z" },
+    });
+
+    render(
+      <VoiceNamePicker
+        students={mockStudents}
+        onConfirm={onConfirm}
+        onRegister={vi.fn()}
+        onRenameStudent={onRenameStudent}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /اكتب الاسم/ }));
+    fireEvent.change(screen.getByPlaceholderText("الاسم والكنية"), {
+      target: { value: "محمد أحمد العتيبي" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "بحث" }));
+
+    const editBtn = screen.getByRole("button", { name: "تعديل اسم محمد أحمد العتيبي" });
+    expect(editBtn).toHaveClass("rounded-full");
+
+    fireEvent.click(editBtn);
+    const input = screen.getByLabelText("تعديل اسم الطالب الموجود قبل تسجيل الحضور");
+    expect(input).toHaveValue("محمد أحمد العتيبي");
+
+    fireEvent.change(input, { target: { value: "محمد أحمد علي العتيبي" } });
+    fireEvent.click(screen.getByRole("button", { name: "حفظ الاسم" }));
+
+    await waitFor(() => {
+      expect(onRenameStudent).toHaveBeenCalledWith(mockStudents[0], "محمد أحمد علي العتيبي");
+      expect(screen.getByText("محمد أحمد علي العتيبي")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "تم" }));
+    await waitFor(() => {
+      expect(onConfirm).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "1", full_name: "محمد أحمد علي العتيبي" }),
+      );
+    });
+  });
+
+  it("displays duplicate error when renaming a matched student to an existing student name", async () => {
+    const onRenameStudent = vi.fn().mockResolvedValue({
+      status: "duplicate",
+      existing: "خالد سعد القحطاني",
+    });
+
+    render(
+      <VoiceNamePicker
+        students={mockStudents}
+        onConfirm={vi.fn()}
+        onRegister={vi.fn()}
+        onRenameStudent={onRenameStudent}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /اكتب الاسم/ }));
+    fireEvent.change(screen.getByPlaceholderText("الاسم والكنية"), {
+      target: { value: "محمد أحمد العتيبي" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "بحث" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "تعديل اسم محمد أحمد العتيبي" }));
+    fireEvent.change(screen.getByLabelText("تعديل اسم الطالب الموجود قبل تسجيل الحضور"), {
+      target: { value: "خالد سعد القحطاني" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "حفظ الاسم" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("خالد سعد القحطاني");
+    });
+    expect(screen.getByText("محمد أحمد العتيبي")).toBeInTheDocument();
+  });
+
+  it("displays the recording teacher name when a student's attendance is duplicate", async () => {
+    const onConfirm = vi.fn().mockResolvedValue({
+      status: "duplicate",
+      recordedByName: "أحمد علي",
+    });
+
+    render(
+      <VoiceNamePicker
+        students={mockStudents}
+        onConfirm={onConfirm}
+        onRegister={vi.fn()}
+        duplicateText={(n) => `${n} — تم تسجيل حضوره اليوم مسبقاً`}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /اكتب الاسم/ }));
+    fireEvent.change(screen.getByPlaceholderText("الاسم والكنية"), {
+      target: { value: "محمد أحمد العتيبي" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "بحث" }));
+    fireEvent.click(screen.getByRole("button", { name: "تم" }));
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("محمد أحمد العتيبي — تم تسجيل حضوره اليوم مسبقاً");
+      expect(alert).toHaveTextContent("سجّل له الحضور:");
+      expect(alert).toHaveTextContent("أحمد علي");
+    });
+  });
 });

@@ -316,8 +316,15 @@ function StudentsPage() {
       if (pendingTodayAttendance.length === 1 && pendingTodayAttendance[0]) {
         const target = pendingTodayAttendance[0];
         const res = await recordAttendance(qc, target, today);
-        if (res === "duplicate") toast.info(`${target.full_name} مسجّل حضوره اليوم مسبقاً`);
-        else toast.success(`تم تسجيل حضور ${target.full_name} لهذا اليوم`);
+        if (res.status === "duplicate") {
+          toast.info(
+            res.recordedByName
+              ? `${target.full_name} مسجّل حضوره اليوم مسبقاً (سجّله: ${res.recordedByName})`
+              : `${target.full_name} مسجّل حضوره اليوم مسبقاً`,
+          );
+        } else {
+          toast.success(`تم تسجيل حضور ${target.full_name} لهذا اليوم`);
+        }
         void qc.invalidateQueries({ queryKey: ["student-attendance", target.id] });
       } else {
         const { recorded } = await recordAttendanceBulk(
@@ -414,9 +421,7 @@ function StudentsPage() {
               <h2 className="font-display flex items-center gap-2 text-2xl">
                 <UserPlus className="size-6 text-primary" /> إضافة طالب
               </h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                الاسم والكنية فقط (بدون اسم أب؛ قد يكون الاسم مركباً مثل محمد أمين أو عبد الكريم)
-              </p>
+              <p className="mt-1 text-sm text-muted-foreground">اكتب الاسم الثلاثي للطالب</p>
               <form onSubmit={submit} className="mt-4 flex flex-col gap-3 sm:flex-row">
                 <Input
                   value={name}
@@ -424,7 +429,7 @@ function StudentsPage() {
                     setName(e.target.value);
                     setDupes([]);
                   }}
-                  placeholder="مثال: محمد العتيبي أو محمد أمين الزهوري"
+                  placeholder="اكتب الاسم الثلاثي للطالب (مثال: محمد أحمد العتيبي)"
                   aria-invalid={!!exactDuplicate}
                   className="h-12 flex-1 rounded-xl bg-background/40 text-base aria-[invalid=true]:border-destructive aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive"
                 />
@@ -487,9 +492,7 @@ function StudentsPage() {
                     value={bulk}
                     onChange={(e) => setBulk(e.target.value)}
                     rows={6}
-                    placeholder={
-                      "اكتب كل اسم في سطر (الاسم والكنية فقط)\nمحمد العتيبي\nمحمد أمين الزهوري"
-                    }
+                    placeholder={"اكتب كل اسم ثلاثي في سطر\nمحمد أحمد العتيبي\nخالد سعد القحطاني"}
                     className="rounded-xl bg-background/40 text-base"
                   />
                   <Button
