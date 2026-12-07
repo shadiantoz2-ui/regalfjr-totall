@@ -176,7 +176,7 @@ describe("VoiceNamePicker", () => {
 
     expect(screen.getByText("عدي علاوي")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "تعديل" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "إضافة" }));
+    fireEvent.click(screen.getByRole("button", { name: "إضافة جديدة" }));
 
     await waitFor(() => {
       expect(onRegister).toHaveBeenCalledWith("عدي علوى");
@@ -405,10 +405,10 @@ describe("VoiceNamePicker", () => {
 
     await waitFor(() => {
       expect(onRenameStudent).toHaveBeenCalledWith(mockStudents[0], "محمد أحمد علي العتيبي");
-      expect(screen.getByText("محمد أحمد علي العتيبي")).toBeInTheDocument();
+      expect(screen.getByText("محمد أحمد علي العتيبي")).toHaveClass("font-alexandria");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "تم" }));
+    fireEvent.click(screen.getByRole("button", { name: "تسجيل الحضور" }));
     await waitFor(() => {
       expect(onConfirm).toHaveBeenCalledWith(
         expect.objectContaining({ id: "1", full_name: "محمد أحمد علي العتيبي" }),
@@ -469,7 +469,7 @@ describe("VoiceNamePicker", () => {
       target: { value: "محمد أحمد العتيبي" },
     });
     fireEvent.click(screen.getByRole("button", { name: "بحث" }));
-    fireEvent.click(screen.getByRole("button", { name: "تم" }));
+    fireEvent.click(screen.getByRole("button", { name: "تسجيل الحضور" }));
 
     await waitFor(() => {
       const alert = screen.getByRole("alert");

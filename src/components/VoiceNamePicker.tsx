@@ -812,7 +812,7 @@ export function VoiceNamePicker({
                       className="h-7 rounded-lg px-2.5 text-xs"
                       onClick={() => void registerName(phase.heard)}
                     >
-                      <UserPlus className="size-3.5" /> إضافة
+                      <UserPlus className="size-3.5" /> إضافة جديدة
                     </Button>
                     <Button
                       type="button"
@@ -893,7 +893,7 @@ export function VoiceNamePicker({
                   </button>
                 )}
                 <p className="text-sm text-muted-foreground">هل أنت</p>
-                <p className="font-display mt-2 px-8 text-3xl text-gradient-gold md:text-4xl">
+                <p className="font-alexandria mt-2 px-8 text-3xl font-bold leading-snug text-gradient-gold md:text-4xl">
                   {phase.matches[0]?.item.full_name}
                 </p>
               </div>
@@ -959,7 +959,7 @@ export function VoiceNamePicker({
                   disabled={savingMatch}
                   onClick={() => phase.matches[0] && confirm(phase.matches[0].item)}
                 >
-                  <Check className="size-5" /> تم
+                  <Check className="size-5" /> تسجيل الحضور
                 </Button>
                 <Button variant="glass" size="xl" disabled={savingMatch} onClick={reset}>
                   <RotateCcw className="size-5" /> إعادة
