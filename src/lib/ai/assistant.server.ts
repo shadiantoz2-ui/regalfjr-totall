@@ -21,17 +21,30 @@ import {
 } from "ai";
 import { z } from "zod/v4";
 import { nameSimilarity } from "@/lib/arabic";
-import type { AssistantNoteItem } from "@/lib/assistant-helpers";
+import {
+  summarizeStaffAttendanceRecordings,
+  type AssistantNoteItem,
+} from "@/lib/assistant-helpers";
 import {
   createAssistantNoteRest,
   getAssistantChatStateRest,
   listMosqueAttendanceRest,
+  listMosqueStaffAccountsRest,
   listMosqueStudentsRest,
   resolveScopedMosqueRest,
   resolveSessionRest,
   saveAssistantConversationMessagesRest,
   verifySameOriginMutation,
+  type RestStaffAccountDoc,
 } from "@/lib/firebase/rest.server";
+import {
+  extractApiErrorStatus,
+  extractErrorText,
+  ModelCooldownTracker,
+  shouldFallbackToNextModel,
+  UpstreamTimeoutError,
+  withTimeout,
+} from "@/lib/server/transcribe-resilience";
 import {
   createLovableAiGatewayRunIdFetch,
   getLovableAiGatewayRunId,
@@ -40,13 +53,58 @@ import {
 
 const GATEWAY_URL = "https://ai.gateway.lovable.dev/v1";
 const GATEWAY_MODEL = "openai/gpt-6-astra";
-const GEMINI_ASSISTANT_MODEL = "gemini-4-hydrogen";
+const GEMINI_ASSISTANT_MODELS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"] as const;
+const ASSISTANT_ATTEMPT_TIMEOUT_MS = 20_000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_TOOL_STEPS = 10;
 
+const assistantModelCooldowns = new ModelCooldownTracker(GEMINI_ASSISTANT_MODELS);
+let cachedGeminiKey: string | undefined;
+let cachedGeminiClient: GoogleGenAI | undefined;
+
+function getAssistantGeminiClient(apiKey: string): GoogleGenAI {
+  if (cachedGeminiClient && cachedGeminiKey === apiKey) return cachedGeminiClient;
+  cachedGeminiKey = apiKey;
+  cachedGeminiClient = new GoogleGenAI({
+    apiKey,
+    apiVersion: "v1beta",
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+  });
+  return cachedGeminiClient;
+}
+
+function thinkingLevelForAssistantModel(model: string): ThinkingLevel {
+  return model === "gemini-3.5-flash-lite" ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 type Student = { id: string; full_name: string; created_at: string };
-type Att = { student_id: string; attended_on: string };
-type AssistantData = { students: Student[]; attendance: Att[] };
+type Att = {
+  student_id: string;
+  attended_on: string;
+  recorded_by_uid: string;
+  recorded_by_name: string;
+  recorded_by_email: string;
+};
+type AssistantData = {
+  students: Student[];
+  attendance: Att[];
+  staffAccounts: RestStaffAccountDoc[];
+};
 
 export function isAssistantConfigured(): boolean {
   const geminiKey = process.env["GEMINI_API_KEY"]?.trim();
@@ -59,12 +117,13 @@ function json(status: number, message: string) {
   return Response.json({ error: { message } }, { status });
 }
 
-function dataLoader(idToken: string, mosqueId: string) {
+function dataLoader(idToken: string, mosqueId: string, isPrimaryAdmin: boolean) {
   let cache: Promise<AssistantData> | null = null;
   const load = async (): Promise<AssistantData> => {
-    const [rawStudents, rawAttendance] = await Promise.all([
+    const [rawStudents, rawAttendance, staffAccounts] = await Promise.all([
       listMosqueStudentsRest(idToken, mosqueId),
       listMosqueAttendanceRest(idToken, mosqueId),
+      listMosqueStaffAccountsRest(idToken, mosqueId, isPrimaryAdmin).catch(() => []),
     ]);
     const students: Student[] = rawStudents.map((s) => ({
       id: s.id,
@@ -74,8 +133,11 @@ function dataLoader(idToken: string, mosqueId: string) {
     const attendance: Att[] = rawAttendance.map((a) => ({
       student_id: a.student_id,
       attended_on: a.attended_on,
+      recorded_by_uid: a.recorded_by_uid,
+      recorded_by_name: a.recorded_by_name,
+      recorded_by_email: a.recorded_by_email,
     }));
-    return { students, attendance };
+    return { students, attendance, staffAccounts };
   };
   return () => (cache ??= load());
 }
@@ -178,6 +240,27 @@ function buildToolExecutors(
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([date, count]) => ({ date, count }));
     },
+    staff_recording_counts: async ({
+      from,
+      to,
+      role,
+      staff_name,
+    }: {
+      from: string | null;
+      to: string | null;
+      role: "all" | "teacher" | "admin";
+      staff_name: string | null;
+    }) => {
+      const { staffAccounts, attendance } = await data();
+      return summarizeStaffAttendanceRecordings({
+        staffAccounts,
+        attendance,
+        from,
+        to,
+        roleFilter: role,
+        staffNameQuery: staff_name,
+      });
+    },
     list_notes: async () => {
       const state = await getAssistantChatStateRest(
         context.idToken,
@@ -243,6 +326,20 @@ function buildAiSdkTools(executors: ReturnType<typeof buildToolExecutors>) {
       description: "Number of students present on each day within an optional date range.",
       inputSchema: z.object({ from: dateArg, to: dateArg }),
       execute: (input) => executors.daily_counts(input),
+    }),
+    staff_recording_counts: tool({
+      description:
+        "Count how many attendance records each teacher and admin recorded, optionally filtered by date range, role (all/teacher/admin), or staff name (includes staff with zero recordings).",
+      inputSchema: z.object({
+        from: dateArg,
+        to: dateArg,
+        role: z.enum(["all", "teacher", "admin"]).default("all"),
+        staff_name: z
+          .string()
+          .nullable()
+          .describe("Optional teacher or admin name filter, or null for all staff"),
+      }),
+      execute: (input) => executors.staff_recording_counts(input),
     }),
     list_notes: tool({
       description: "Read admin notes and reminders saved in the assistant database.",
@@ -329,6 +426,28 @@ const GEMINI_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     },
   },
   {
+    name: "staff_recording_counts",
+    description:
+      "Count how many attendance records each teacher and admin recorded, optionally filtered by date range, role (all/teacher/admin), or staff name (includes staff with zero recordings).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        from: { type: Type.STRING, nullable: true, description: "Start date YYYY-MM-DD or null" },
+        to: { type: Type.STRING, nullable: true, description: "End date YYYY-MM-DD or null" },
+        role: {
+          type: Type.STRING,
+          enum: ["all", "teacher", "admin"],
+          description: "Filter by staff role: all, teacher, or admin",
+        },
+        staff_name: {
+          type: Type.STRING,
+          nullable: true,
+          description: "Optional teacher or admin name filter, or null",
+        },
+      },
+    },
+  },
+  {
     name: "list_notes",
     description: "Read saved notes and rules from the assistant database.",
   },
@@ -352,7 +471,8 @@ function instructions(today: string, mosqueName: string, notes: readonly Assista
     `أنت «مساعد رجال الفجر»، مساعد ذكي لمدير تسجيل حضور طلاب صلاة الفجر في ${mosqueName}.`,
     `تاريخ اليوم: ${today}.`,
     "أجب بالعربية وباختصار ووضوح، واكتب كل الأرقام والتواريخ بالأرقام الإنجليزية (0-9).",
-    "للإجابة عن أي سؤال عن الطلاب أو الحضور استخدم الأدوات المتاحة دائماً ولا تخمّن الأرقام.",
+    "للإجابة عن أي سؤال عن الطلاب أو الحضور أو تسجيلات المعلمين والمدراء استخدم الأدوات المتاحة دائماً ولا تخمّن الأرقام.",
+    "عند سؤالك عن عدد تسجيلات الحضور لكل معلم أو مدير (إجمالاً، أو ليوم معين مثل اليوم، أو خلال فترة، أو لشخص محدد) استدعِ أداة staff_recording_counts واعرض الاسم والدور (معلم / مدير / مدير أساسي) وعدد التسجيلات بوضوح بما فيهم من لديه 0 تسجيلات.",
     "عند ذكر قوائم طويلة استخدم القوائم أو الجداول بصيغة markdown.",
     "يُفضّل كتابة الاسم الثلاثي للطالب عند إضافته.",
     "معلومات عن الموقع: المعلم يسجل حضور اليوم بالصوت ويضيف طلاباً؛ المدير يدير الطلاب (إضافة، تعديل، حذف، وتسجيل عدة أيام حضور سابقة لكل طالب)، ويعرض سجل حضور الأيام ويحمّل ويرفع ملفات Excel، ويدير حسابات المعلمين، ويفتح أو يغلق صفحة النتائج العامة للمسجد.",
@@ -410,6 +530,19 @@ async function runToolCall(
         from: toOptionalDate(rawArgs["from"]),
         to: toOptionalDate(rawArgs["to"]),
       });
+    case "staff_recording_counts": {
+      const roleRaw = rawArgs["role"];
+      const role: "all" | "teacher" | "admin" =
+        roleRaw === "teacher" || roleRaw === "admin" ? roleRaw : "all";
+      const staffNameRaw =
+        typeof rawArgs["staff_name"] === "string" ? rawArgs["staff_name"].trim() : "";
+      return executors.staff_recording_counts({
+        from: toOptionalDate(rawArgs["from"]),
+        to: toOptionalDate(rawArgs["to"]),
+        role,
+        staff_name: staffNameRaw || null,
+      });
+    }
     case "list_notes":
       return executors.list_notes();
     case "save_note": {
@@ -444,13 +577,30 @@ export function convertUIMessagesToGeminiContents(messages: readonly UIMessage[]
       out.push({ role, parts: [{ text }] });
     }
   }
+  while (out.length > 0 && out[0]?.role === "model") {
+    out.shift();
+  }
   return out;
 }
 
-function readableGeminiError(error: unknown): string {
-  const errObj = error as { status?: number; statusCode?: number; message?: string };
-  const status = errObj?.status ?? errObj?.statusCode;
-  const msg = typeof errObj?.message === "string" ? errObj.message : "";
+const KNOWN_ASSISTANT_ERROR_MESSAGES = new Set([
+  "تحقّق من مفتاح المساعد الذكي (GEMINI_API_KEY) في الإعدادات.",
+  "تعذّر التحقق من صلاحية مفتاح المساعد الذكي (GEMINI_API_KEY).",
+  "نموذج المساعد الذكي غير متاح حالياً، حاول مرة أخرى.",
+  "انتهى رصيد الذكاء الاصطناعي في مساحة العمل.",
+  "طلبات كثيرة، انتظر قليلاً ثم حاول مجدداً.",
+  "الخدمة مزدحمة مؤقتاً بسبب كثرة الطلبات، حاول مرة أخرى بعد لحظة.",
+  "تعذّر قراءة بيانات الطلاب والحضور من قاعدة البيانات.",
+  "تعذّر الاتصال بخدمة المساعد الذكي، حاول مرة أخرى.",
+  "تعذّر الحصول على إجابة، حاول مرة أخرى.",
+]);
+
+export function readableGeminiError(error: unknown): string {
+  const status = extractApiErrorStatus(error);
+  const msg = extractErrorText(error);
+  if (KNOWN_ASSISTANT_ERROR_MESSAGES.has(msg)) {
+    return msg;
+  }
   if (status === 400 && /API_KEY_INVALID|api key/i.test(msg)) {
     return "تحقّق من مفتاح المساعد الذكي (GEMINI_API_KEY) في الإعدادات.";
   }
@@ -461,33 +611,61 @@ function readableGeminiError(error: unknown): string {
     return "نموذج المساعد الذكي غير متاح حالياً، حاول مرة أخرى.";
   }
   if (status === 402) return "انتهى رصيد الذكاء الاصطناعي في مساحة العمل.";
-  if (status === 429 || /RESOURCE_EXHAUSTED/i.test(msg))
+  if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) {
     return "طلبات كثيرة، انتظر قليلاً ثم حاول مجدداً.";
+  }
+  if (
+    error instanceof UpstreamTimeoutError ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    /UNAVAILABLE|high demand|overloaded|timeout/i.test(msg)
+  ) {
+    return "الخدمة مزدحمة مؤقتاً بسبب كثرة الطلبات، حاول مرة أخرى بعد لحظة.";
+  }
   if (/Firestore|قاعدة البيانات|ECONNREFUSED/i.test(msg)) {
     return "تعذّر قراءة بيانات الطلاب والحضور من قاعدة البيانات.";
+  }
+  if (/fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|network/i.test(msg)) {
+    return "تعذّر الاتصال بخدمة المساعد الذكي، حاول مرة أخرى.";
   }
   return "تعذّر الحصول على إجابة، حاول مرة أخرى.";
 }
 
+function logAndFormatAssistantError(label: string, error: unknown): string {
+  if (error instanceof Error && KNOWN_ASSISTANT_ERROR_MESSAGES.has(error.message)) {
+    return error.message;
+  }
+  console.error(label, error);
+  return readableGeminiError(error);
+}
+
 async function handleWithGemini(
   geminiKey: string,
-  auth: { idToken: string; userId: string; mosqueId: string; mosqueName: string },
+  auth: {
+    idToken: string;
+    userId: string;
+    mosqueId: string;
+    mosqueName: string;
+    isPrimaryAdmin: boolean;
+  },
   conversationId: string | null,
   messages: UIMessage[],
   today: string,
   notes: readonly AssistantNoteItem[],
   signal: AbortSignal,
 ): Promise<Response> {
-  const ai = new GoogleGenAI({
-    apiKey: geminiKey,
-    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-  });
-  const executors = buildToolExecutors(dataLoader(auth.idToken, auth.mosqueId), {
-    idToken: auth.idToken,
-    userId: auth.userId,
-    mosqueId: auth.mosqueId,
-    conversationId,
-  });
+  const ai = getAssistantGeminiClient(geminiKey);
+  const executors = buildToolExecutors(
+    dataLoader(auth.idToken, auth.mosqueId, auth.isPrimaryAdmin),
+    {
+      idToken: auth.idToken,
+      userId: auth.userId,
+      mosqueId: auth.mosqueId,
+      conversationId,
+    },
+  );
   const contents = convertUIMessagesToGeminiContents(messages);
   if (contents.length === 0) {
     return json(400, "الرسالة فارغة");
@@ -502,16 +680,9 @@ async function handleWithGemini(
       for (let step = 0; step < MAX_TOOL_STEPS; step++) {
         writer.write({ type: "start-step" });
 
-        const responseStream = await ai.models.generateContentStream({
-          model: GEMINI_ASSISTANT_MODEL,
-          contents,
-          config: {
-            systemInstruction,
-            tools: [{ functionDeclarations: GEMINI_FUNCTION_DECLARATIONS }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            abortSignal: signal,
-          },
-        });
+        const available = assistantModelCooldowns.getAvailableModels();
+        const candidateModels: readonly string[] =
+          available.length > 0 ? available : GEMINI_ASSISTANT_MODELS;
 
         let textId: string | null = null;
         const modelParts: Part[] = [];
@@ -522,35 +693,105 @@ async function handleWithGemini(
           args: Record<string, unknown>;
         }> = [];
 
-        for await (const chunk of responseStream) {
-          const chunkParts = chunk.candidates?.[0]?.content?.parts ?? [];
-          if (chunkParts.length > 0) {
-            for (const part of chunkParts) {
-              modelParts.push(part);
-              if (part.functionCall?.name) {
-                const geminiId = part.functionCall.id || undefined;
-                pendingToolCalls.push({
-                  uiId: geminiId || generateId(),
-                  geminiId,
-                  name: part.functionCall.name,
-                  args: (part.functionCall.args ?? {}) as Record<string, unknown>,
-                });
-              } else if (!part.thought && typeof part.text === "string" && part.text.length > 0) {
+        let lastStepErr: unknown = null;
+        let completedStepStream = false;
+
+        for (let idx = 0; idx < candidateModels.length; idx++) {
+          const model = candidateModels[idx]!;
+          textId = null;
+          modelParts.length = 0;
+          pendingToolCalls.length = 0;
+
+          try {
+            const responseStream = await withTimeout(
+              ai.models.generateContentStream({
+                model,
+                contents,
+                config: {
+                  systemInstruction,
+                  tools: [{ functionDeclarations: GEMINI_FUNCTION_DECLARATIONS }],
+                  thinkingConfig: { thinkingLevel: thinkingLevelForAssistantModel(model) },
+                  abortSignal: signal,
+                },
+              }),
+              ASSISTANT_ATTEMPT_TIMEOUT_MS,
+            );
+
+            for await (const chunk of responseStream) {
+              const chunkParts = chunk.candidates?.[0]?.content?.parts ?? [];
+              if (chunkParts.length > 0) {
+                for (const part of chunkParts) {
+                  modelParts.push(part);
+                  if (part.functionCall?.name) {
+                    const geminiId = part.functionCall.id || undefined;
+                    pendingToolCalls.push({
+                      uiId: geminiId || generateId(),
+                      geminiId,
+                      name: part.functionCall.name,
+                      args: (part.functionCall.args ?? {}) as Record<string, unknown>,
+                    });
+                  } else if (
+                    !part.thought &&
+                    typeof part.text === "string" &&
+                    part.text.length > 0
+                  ) {
+                    if (!textId) {
+                      textId = generateId();
+                      writer.write({ type: "text-start", id: textId });
+                    }
+                    writer.write({ type: "text-delta", id: textId, delta: part.text });
+                  }
+                }
+              } else if (chunk.text) {
                 if (!textId) {
                   textId = generateId();
                   writer.write({ type: "text-start", id: textId });
                 }
-                writer.write({ type: "text-delta", id: textId, delta: part.text });
+                writer.write({ type: "text-delta", id: textId, delta: chunk.text });
+                modelParts.push({ text: chunk.text });
               }
             }
-          } else if (chunk.text) {
-            if (!textId) {
-              textId = generateId();
-              writer.write({ type: "text-start", id: textId });
+
+            if (pendingToolCalls.length === 0 && !textId) {
+              throw new Error("EMPTY_ASSISTANT_RESPONSE");
             }
-            writer.write({ type: "text-delta", id: textId, delta: chunk.text });
-            modelParts.push({ text: chunk.text });
+
+            assistantModelCooldowns.clearModel(model);
+            completedStepStream = true;
+            break;
+          } catch (attemptErr) {
+            lastStepErr = attemptErr;
+            if (signal.aborted || textId !== null) {
+              throw attemptErr;
+            }
+            const status = extractApiErrorStatus(attemptErr);
+            if (status === 429) {
+              assistantModelCooldowns.markQuotaExceeded(model, attemptErr);
+            } else if (status === 404) {
+              assistantModelCooldowns.markModelUnsupported(model);
+            } else if (
+              attemptErr instanceof UpstreamTimeoutError ||
+              (status !== undefined && status >= 500)
+            ) {
+              assistantModelCooldowns.markTransientFailure(model);
+            }
+
+            const isRetryableEmpty =
+              attemptErr instanceof Error && attemptErr.message === "EMPTY_ASSISTANT_RESPONSE";
+            const hasMoreModels = idx < candidateModels.length - 1;
+            if (hasMoreModels && (isRetryableEmpty || shouldFallbackToNextModel(status))) {
+              console.warn(
+                `[assistant] switching from ${model} (status=${status ?? (isRetryableEmpty ? "empty" : "network")}) to fallback model`,
+              );
+              await sleepAbortable(300, signal);
+              continue;
+            }
+            throw attemptErr;
           }
+        }
+
+        if (!completedStepStream) {
+          throw lastStepErr ?? new Error("تعذّر الحصول على إجابة، حاول مرة أخرى.");
         }
 
         if (textId) {
@@ -624,10 +865,7 @@ async function handleWithGemini(
         console.error("assistant: failed to save conversation", error);
       }
     },
-    onError: (error) => {
-      console.error("assistant gemini error", error);
-      return readableGeminiError(error);
-    },
+    onError: (error) => logAndFormatAssistantError("assistant gemini error", error),
   });
 
   return createUIMessageStreamResponse({ stream });
@@ -693,6 +931,7 @@ export async function handleAssistant(request: Request): Promise<Response> {
         userId: resolved.user.uid,
         mosqueId: scoped.mosqueId,
         mosqueName: scoped.mosqueName,
+        isPrimaryAdmin: resolved.session.isPrimaryAdmin,
       },
       conversationId,
       messages,
@@ -710,12 +949,15 @@ export async function handleAssistant(request: Request): Promise<Response> {
     fetch: runIdFetch.fetch,
   });
 
-  const executors = buildToolExecutors(dataLoader(resolved.user.idToken, scoped.mosqueId), {
-    idToken: resolved.user.idToken,
-    userId: resolved.user.uid,
-    mosqueId: scoped.mosqueId,
-    conversationId,
-  });
+  const executors = buildToolExecutors(
+    dataLoader(resolved.user.idToken, scoped.mosqueId, resolved.session.isPrimaryAdmin),
+    {
+      idToken: resolved.user.idToken,
+      userId: resolved.user.uid,
+      mosqueId: scoped.mosqueId,
+      conversationId,
+    },
+  );
   const result = streamText({
     model: provider.responses(GATEWAY_MODEL),
     instructions: instructions(today, scoped.mosqueName, chatState.notes),
@@ -752,10 +994,7 @@ export async function handleAssistant(request: Request): Promise<Response> {
           console.error("assistant: failed to save conversation", error);
         }
       },
-      onError: (error) => {
-        console.error("assistant stream error", error);
-        return readableGeminiError(error);
-      },
+      onError: (error) => logAndFormatAssistantError("assistant stream error", error),
     }),
     runIdFetch,
   );

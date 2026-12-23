@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
+import { registerClientQueryClient } from "./lib/firebase/session-cache";
 import { routeTree } from "./routeTree.gen";
 
 export const getRouter = () => {
@@ -7,18 +8,20 @@ export const getRouter = () => {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
-        staleTime: 30_000,
+        staleTime: 120_000,
+        gcTime: 30 * 60_000,
         refetchOnWindowFocus: false,
       },
     },
   });
+  registerClientQueryClient(queryClient);
 
   const router = createRouter({
     routeTree,
     context: { queryClient },
     scrollRestoration: true,
     defaultPreload: "intent",
-    defaultPreloadStaleTime: 30_000,
+    defaultPreloadStaleTime: 60_000,
   });
 
   return router;

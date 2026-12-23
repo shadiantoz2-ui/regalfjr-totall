@@ -23,6 +23,12 @@ import { toast } from "sonner";
 import { AlGhufranLogo } from "@/components/AlGhufranLogo";
 import { AppShell } from "@/components/AppShell";
 import {
+  compressLogoDataUrl,
+  compressLogoFileToDataUrl,
+  formatDataUrlSizeKb,
+  shouldCompressLogoDataUrl,
+} from "@/lib/logo-compress";
+import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -72,51 +78,6 @@ export const Route = createFileRoute("/_authenticated/overview")({
   },
   component: PrimaryAdminOverviewPage,
 });
-
-async function compressLogoFileToDataUrl(file: File): Promise<string> {
-  if (!/^image\/(png|jpeg|jpg|webp)$/i.test(file.type)) {
-    throw new Error("اختر صورة بصيغة PNG أو JPG أو WebP");
-  }
-  if (file.size > 8 * 1024 * 1024) {
-    throw new Error("حجم الصورة كبير جداً (الحد الأقصى 8 ميجابايت قبل الضغط)");
-  }
-
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("تعذّر قراءة الصورة"));
-      el.src = objectUrl;
-    });
-
-    const maxSide = 360;
-    const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
-    const width = Math.max(1, Math.round(img.width * scale));
-    const height = Math.max(1, Math.round(img.height * scale));
-
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("تعذّر معالجة الصورة");
-    ctx.drawImage(img, 0, 0, width, height);
-
-    let dataUrl = canvas.toDataURL("image/webp", 0.85);
-    if (!dataUrl.startsWith("data:image/webp")) {
-      dataUrl = canvas.toDataURL("image/png");
-    }
-    if (dataUrl.length > MOSQUE_LIMITS.LOGO_MAX_LENGTH) {
-      dataUrl = canvas.toDataURL("image/jpeg", 0.72);
-    }
-    if (dataUrl.length > MOSQUE_LIMITS.LOGO_MAX_LENGTH) {
-      throw new Error("حجم الشعار بعد الضغط ما زال كبيراً، اختر صورة أصغر");
-    }
-    return dataUrl;
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
 
 function PrimaryAdminOverviewPage() {
   const { role, userName, isPrimaryAdmin } = Route.useRouteContext();
@@ -271,10 +232,38 @@ function PrimaryAdminOverviewPage() {
     setEditLogoUrl(item.mosque.logoUrl);
   };
 
+  const handleCompressExistingEditLogo = async () => {
+    if (!editLogoUrl) return;
+    setProcessingLogo(true);
+    try {
+      const compressed = await compressLogoDataUrl(editLogoUrl);
+      setEditLogoUrl(compressed);
+      toast.success(`تم ضغط الشعار (${formatDataUrlSizeKb(compressed)})`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "تعذّر ضغط الشعار");
+    } finally {
+      setProcessingLogo(false);
+    }
+  };
+
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingMosque) return;
-    const check = validateMosqueInput({ name: editName, logoUrl: editLogoUrl });
+    let finalLogoUrl = editLogoUrl;
+    if (shouldCompressLogoDataUrl(finalLogoUrl)) {
+      setProcessingLogo(true);
+      try {
+        finalLogoUrl = await compressLogoDataUrl(finalLogoUrl);
+        setEditLogoUrl(finalLogoUrl);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "تعذّر ضغط الشعار");
+        setProcessingLogo(false);
+        return;
+      } finally {
+        setProcessingLogo(false);
+      }
+    }
+    const check = validateMosqueInput({ name: editName, logoUrl: finalLogoUrl });
     if (!check.ok) {
       toast.error(check.error);
       return;
@@ -410,6 +399,11 @@ function PrimaryAdminOverviewPage() {
                 </button>
               )}
             </div>
+            {newLogoUrl && formatDataUrlSizeKb(newLogoUrl) && (
+              <span className="text-[11px] text-muted-foreground">
+                الحجم بعد الضغط: {formatDataUrlSizeKb(newLogoUrl)}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-col justify-between gap-3">
@@ -783,6 +777,32 @@ function PrimaryAdminOverviewPage() {
                   </Button>
                 )}
               </div>
+              {editLogoUrl && formatDataUrlSizeKb(editLogoUrl) && (
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+                  <span
+                    className={
+                      shouldCompressLogoDataUrl(editLogoUrl)
+                        ? "text-amber-400"
+                        : "text-muted-foreground"
+                    }
+                  >
+                    الحجم الحالي: {formatDataUrlSizeKb(editLogoUrl)}
+                  </span>
+                  {shouldCompressLogoDataUrl(editLogoUrl) && (
+                    <Button
+                      type="button"
+                      variant="glass"
+                      size="sm"
+                      disabled={processingLogo || savingEdit}
+                      onClick={() => void handleCompressExistingEditLogo()}
+                      className="h-7 rounded-lg border-amber-400/40 px-2.5 text-[11px] text-amber-300"
+                    >
+                      {processingLogo ? <Loader2 className="size-3 animate-spin" /> : null}
+                      ضغط الشعار لحجم صغير
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="grid gap-1.5">

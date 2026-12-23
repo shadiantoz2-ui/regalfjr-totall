@@ -46,6 +46,7 @@ import { ApiError } from "@/lib/api-client";
 import {
   addStudent,
   addStudentsBulk,
+  deleteAttendance,
   deleteStudent,
   recordAttendance,
   recordAttendanceBulk,
@@ -131,6 +132,10 @@ function StudentsPage() {
   const [selectedPastDateKeys, setSelectedPastDateKeys] = useState<string[]>([]);
   const [manualPastDate, setManualPastDate] = useState("");
   const [savingPastDates, setSavingPastDates] = useState(false);
+
+  const [deletingStudentId, setDeletingStudentId] = useState<string | null>(null);
+  const [confirmDeleteDetailsOpen, setConfirmDeleteDetailsOpen] = useState(false);
+  const [deletingAttendanceId, setDeletingAttendanceId] = useState<string | null>(null);
 
   const today = localDateKey();
 
@@ -259,7 +264,7 @@ function StudentsPage() {
     }
     setBusy(true);
     try {
-      const res = await addStudent(clean);
+      const res = await addStudent(clean, qc);
       if (res.status === "duplicate") setDupes([clean]);
       else if (res.status === "created") {
         toast.success(`تمت إضافة ${res.student.full_name}`);
@@ -335,7 +340,7 @@ function StudentsPage() {
         toast.success(`تم تسجيل حضور ${recorded} طالب لهذا اليوم`);
         void qc.invalidateQueries({ queryKey: ["student-attendance"] });
       }
-      await qc.invalidateQueries({ queryKey: ["attendance", today] });
+      void qc.invalidateQueries({ queryKey: ["attendance", today] });
       void qc.invalidateQueries({ queryKey: ["my-day-recordings", today] });
       void qc.invalidateQueries({ queryKey: ["public-results"] });
     } catch (err) {
@@ -362,7 +367,7 @@ function StudentsPage() {
     setSavingEdit(true);
     setEditError("");
     try {
-      const res = await renameStudent(editingStudent.id, clean);
+      const res = await renameStudent(editingStudent.id, clean, qc);
       if (res.status === "invalid") {
         setEditError("اكتب الاسم والكنية على الأقل");
         return;
@@ -375,15 +380,62 @@ function StudentsPage() {
       if (selectedStudent?.id === editingStudent.id) {
         setSelectedStudent({ ...selectedStudent, full_name: clean });
       }
-      void qc.invalidateQueries({ queryKey: ["attendance"] });
-      void qc.invalidateQueries({ queryKey: ["public-results"] });
-      void qc.invalidateQueries({ queryKey: ["student-attendance", editingStudent.id] });
-      await refresh();
+      void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "none" });
+      void qc.invalidateQueries({ queryKey: ["my-day-recordings"], refetchType: "none" });
+      void qc.invalidateQueries({ queryKey: ["students"], refetchType: "none" });
+      void qc.invalidateQueries({ queryKey: ["public-results"], refetchType: "inactive" });
+      void qc.invalidateQueries({
+        queryKey: ["student-attendance", editingStudent.id],
+        refetchType: "inactive",
+      });
       setEditingStudent(null);
     } catch {
       setEditError("تعذّر تعديل بيانات الطالب، حاول مرة أخرى");
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteStudent = async (student: Student) => {
+    if (deletingStudentId) return;
+    setDeletingStudentId(student.id);
+    try {
+      await deleteStudent(student.id);
+      toast.success("تم حذف حساب الطالب");
+      setConfirmDeleteDetailsOpen(false);
+      if (selectedStudent?.id === student.id) setSelectedStudent(null);
+      if (editingStudent?.id === student.id) setEditingStudent(null);
+      if (pastDatesStudent?.id === student.id) setPastDatesStudent(null);
+      if (activeMosqueId) {
+        qc.setQueryData<Student[]>(studentsQuery(activeMosqueId).queryKey, (prev) =>
+          prev ? prev.filter((item) => item.id !== student.id) : prev,
+        );
+      }
+      void qc.invalidateQueries({ queryKey: ["attendance"] });
+      void qc.invalidateQueries({ queryKey: ["my-day-recordings"] });
+      void qc.invalidateQueries({ queryKey: ["public-results"] });
+      void qc.invalidateQueries({ queryKey: ["platform-overview"] });
+      void qc.invalidateQueries({
+        queryKey: ["student-attendance", activeMosqueId ?? "", student.id],
+      });
+      await refresh();
+    } catch {
+      toast.error("تعذّر حذف حساب الطالب");
+    } finally {
+      setDeletingStudentId(null);
+    }
+  };
+
+  const handleDeleteAttendanceDay = async (attendanceId: string, attendedOn: string) => {
+    if (deletingAttendanceId) return;
+    setDeletingAttendanceId(attendanceId);
+    try {
+      await deleteAttendance(attendanceId, qc);
+      toast.success(`تم حذف حضور يوم ${formatDateShort(attendedOn)}`);
+    } catch {
+      toast.error("تعذّر حذف الحضور، حاول مرة أخرى");
+    } finally {
+      setDeletingAttendanceId(null);
     }
   };
 
@@ -599,20 +651,8 @@ function StudentsPage() {
                             <AlertDialogCancel>إلغاء</AlertDialogCancel>
                             <AlertDialogAction
                               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                              onClick={async () => {
-                                try {
-                                  await deleteStudent(s.id);
-                                  toast.success("تم الحذف");
-                                  void qc.invalidateQueries({ queryKey: ["attendance"] });
-                                  void qc.invalidateQueries({ queryKey: ["public-results"] });
-                                  void qc.invalidateQueries({
-                                    queryKey: ["student-attendance", s.id],
-                                  });
-                                  await refresh();
-                                } catch {
-                                  toast.error("تعذّر الحذف");
-                                }
-                              }}
+                              disabled={deletingStudentId === s.id}
+                              onClick={() => void handleDeleteStudent(s)}
                             >
                               حذف
                             </AlertDialogAction>
@@ -664,7 +704,12 @@ function StudentsPage() {
           {isAdmin && (
             <Dialog
               open={!!selectedStudent}
-              onOpenChange={(open) => !open && setSelectedStudent(null)}
+              onOpenChange={(open) => {
+                if (!open && deletingStudentId !== selectedStudent?.id) {
+                  setSelectedStudent(null);
+                  setConfirmDeleteDetailsOpen(false);
+                }
+              }}
             >
               <DialogContent
                 dir="rtl"
@@ -701,21 +746,41 @@ function StudentsPage() {
                     {studentAttendance.data.map((row, idx) => (
                       <li
                         key={row.id}
-                        className="flex items-center justify-between gap-3 py-2.5 text-sm"
+                        className="flex items-center justify-between gap-2 py-2.5 text-sm"
                       >
-                        <span className="flex items-center gap-2">
-                          <span className="w-6 text-xs text-muted-foreground">{idx + 1}</span>
-                          <span>{formatDateLong(row.attended_on)}</span>
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="w-6 shrink-0 text-xs text-muted-foreground tabular-nums">
+                            {idx + 1}
+                          </span>
+                          <span className="truncate">{formatDateLong(row.attended_on)}</span>
                         </span>
-                        <span className="text-xs text-muted-foreground" dir="ltr">
-                          {row.attended_on}
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground tabular-nums" dir="ltr">
+                            {row.attended_on}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`حذف حضور يوم ${row.attended_on}`}
+                            title="حذف حضور هذا اليوم"
+                            disabled={deletingAttendanceId === row.id}
+                            onClick={() => void handleDeleteAttendanceDay(row.id, row.attended_on)}
+                            className="text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            {deletingAttendanceId === row.id ? (
+                              <Loader2 className="size-4 animate-spin" />
+                            ) : (
+                              <Trash2 className="size-4" />
+                            )}
+                          </Button>
                         </span>
                       </li>
                     ))}
                   </ul>
                 )}
 
-                <DialogFooter className="gap-2 sm:justify-start">
+                <DialogFooter className="flex-wrap gap-2 sm:justify-start">
                   {selectedStudent && (
                     <>
                       <Button
@@ -732,6 +797,19 @@ function StudentsPage() {
                       >
                         <Pencil className="size-4" /> تعديل الاسم
                       </Button>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        disabled={deletingStudentId === selectedStudent.id}
+                        onClick={() => setConfirmDeleteDetailsOpen(true)}
+                      >
+                        {deletingStudentId === selectedStudent.id ? (
+                          <Loader2 className="size-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="size-4" />
+                        )}
+                        حذف حساب الطالب
+                      </Button>
                     </>
                   )}
                   <Button type="button" variant="glass" onClick={() => setSelectedStudent(null)}>
@@ -740,6 +818,38 @@ function StudentsPage() {
                 </DialogFooter>
               </DialogContent>
             </Dialog>
+          )}
+
+          {isAdmin && (
+            <AlertDialog
+              open={confirmDeleteDetailsOpen}
+              onOpenChange={(open) => {
+                if (!open && !deletingStudentId) setConfirmDeleteDetailsOpen(false);
+              }}
+            >
+              <AlertDialogContent dir="rtl">
+                <AlertDialogHeader className="text-right sm:text-right">
+                  <AlertDialogTitle>حذف حساب {selectedStudent?.full_name}؟</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    سيُحذف حساب الطالب وجميع أيام حضوره المسجلة نهائياً. لا يمكن التراجع.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter className="gap-2">
+                  <AlertDialogCancel disabled={!!deletingStudentId}>إلغاء</AlertDialogCancel>
+                  <AlertDialogAction
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    disabled={!!deletingStudentId}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (selectedStudent) void handleDeleteStudent(selectedStudent);
+                    }}
+                  >
+                    {deletingStudentId ? <Loader2 className="size-4 animate-spin" /> : null}
+                    حذف حساب الطالب
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           )}
 
           {isAdmin && (

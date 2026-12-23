@@ -30,6 +30,8 @@ import {
   transcribeAudio,
 } from "@/lib/transcribe-client";
 import type { Student } from "@/lib/types";
+import { useQuery } from "@tanstack/react-query";
+import { studentAttendanceQuery } from "@/lib/data";
 
 type BrowserSpeechAlternative = { transcript?: string; confidence?: number };
 type BrowserSpeechResultItem = ArrayLike<BrowserSpeechAlternative> & { isFinal?: boolean };

@@ -11,6 +11,7 @@ import {
   MessageSquarePlus,
   Plus,
   Trash2,
+  UserCheck,
   UserSearch,
   X,
 } from "lucide-react";
@@ -58,6 +59,7 @@ const TOOL_LABELS: Record<string, { label: string; icon: typeof Info }> = {
   attendance_on_date: { label: "حضور يوم محدد", icon: CalendarSearch },
   ranking: { label: "ترتيب الطلاب حسب الحضور", icon: ListOrdered },
   daily_counts: { label: "عدد الحضور لكل يوم", icon: BarChart3 },
+  staff_recording_counts: { label: "عدد تسجيلات المعلمين والمدراء", icon: UserCheck },
   list_notes: { label: "قراءة ملاحظات المساعد", icon: BookMarked },
   save_note: { label: "حفظ ملاحظة جديدة", icon: BookMarked },
 };
@@ -65,6 +67,8 @@ const TOOL_LABELS: Record<string, { label: string; icon: typeof Info }> = {
 const SUGGESTIONS = [
   "من أكثر 10 طلاب حضوراً؟",
   "من حضر اليوم ومن غاب؟",
+  "كم عدد تسجيلات الحضور لكل معلم ومدير؟",
+  "كم عدد تسجيلات الحضور لكل معلم اليوم؟",
   "كم يوماً حضر الطالب ...؟",
   "ما متوسط عدد الحضور يومياً هذا الشهر؟",
 ];

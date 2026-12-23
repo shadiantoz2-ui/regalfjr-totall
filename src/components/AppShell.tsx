@@ -89,20 +89,18 @@ export function AppShell({
     navigate({ to: "/auth", replace: true });
   };
 
-  const handleMosqueSwitch = async (nextId: string) => {
+  const handleMosqueSwitch = (nextId: string) => {
     if (!nextId || nextId === resolvedMosqueId) return;
     setActiveMosqueId(nextId);
-    await Promise.all([
-      qc.invalidateQueries({ queryKey: ["students"] }),
-      qc.invalidateQueries({ queryKey: ["attendance"] }),
-      qc.invalidateQueries({ queryKey: ["settings"] }),
-      qc.invalidateQueries({ queryKey: ["teacher-entry"] }),
-      qc.invalidateQueries({ queryKey: ["staff-accounts"] }),
-      qc.invalidateQueries({ queryKey: ["my-day-recordings"] }),
-      qc.invalidateQueries({ queryKey: ["student-attendance"] }),
-      qc.invalidateQueries({ queryKey: ["teacher-day-recordings"] }),
-      qc.invalidateQueries({ queryKey: ["assistant-chat"] }),
-    ]);
+    void qc.invalidateQueries({ queryKey: ["students"] });
+    void qc.invalidateQueries({ queryKey: ["attendance"] });
+    void qc.invalidateQueries({ queryKey: ["settings"] });
+    void qc.invalidateQueries({ queryKey: ["teacher-entry"] });
+    void qc.invalidateQueries({ queryKey: ["staff-accounts"] });
+    void qc.invalidateQueries({ queryKey: ["my-day-recordings"] });
+    void qc.invalidateQueries({ queryKey: ["student-attendance"] });
+    void qc.invalidateQueries({ queryKey: ["teacher-day-recordings"] });
+    void qc.invalidateQueries({ queryKey: ["assistant-chat"] });
   };
 
   const allMosques = mosquesListQuery.data ?? [];

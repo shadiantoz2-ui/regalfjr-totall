@@ -19,7 +19,7 @@ export const Route = createFileRoute("/_authenticated")({
   beforeLoad: async ({ context }) => {
     const session = await context.queryClient.ensureQueryData({
       queryKey: ["staff-session"],
-      staleTime: 60_000,
+      staleTime: 5 * 60_000,
       queryFn: async () => {
         const state = await fetchAuthState();
         if (!state.user) {
@@ -151,7 +151,7 @@ function StaffLayout() {
     let lastFocusRefreshAt = 0;
     const onFocus = () => {
       const now = Date.now();
-      if (now - lastFocusRefreshAt < 45_000) return;
+      if (now - lastFocusRefreshAt < 120_000) return;
       lastFocusRefreshAt = now;
       void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "active" });
       void qc.invalidateQueries({ queryKey: ["my-day-recordings"], refetchType: "active" });

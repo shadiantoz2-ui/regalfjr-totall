@@ -23,6 +23,7 @@ import {
   dayAttendanceQuery,
   deleteAttendance,
   fetchAllAttendance,
+  fetchFreshStudents,
   studentsQuery,
 } from "@/lib/data";
 import { formatAttendanceRecorderLabel } from "@/lib/firebase/domain";
@@ -122,7 +123,11 @@ function RecordsPage() {
     setExporting(true);
     try {
       const [allStudents, attendance] = await Promise.all([
-        qc.fetchQuery({ ...studentsQuery(activeMosqueId), staleTime: 0 }),
+        qc.fetchQuery({
+          queryKey: ["students", activeMosqueId],
+          queryFn: () => fetchFreshStudents(activeMosqueId),
+          staleTime: 0,
+        }),
         fetchAllAttendance(from || undefined, to || undefined),
       ]);
       const data = { students: allStudents, attendance };

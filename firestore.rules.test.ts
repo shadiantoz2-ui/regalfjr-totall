@@ -89,7 +89,7 @@ test("enforces login_aliases atomicity, blocks alias listing, and restricts sub-
     rules.match(/match \/staff_accounts\/\{accountId\} \{[\s\S]*?\n {4}\}/)?.[0] ?? "";
   assert.ok(
     staffAccountBlock.includes(
-      "affectedKeys().hasOnly(['name', 'username', 'role', 'status', 'updatedAt'])",
+      "affectedKeys().hasOnly(['name', 'username', 'role', 'status', 'suspended', 'updatedAt'])",
     ),
   );
   assert.ok(
@@ -104,7 +104,9 @@ test("enforces login_aliases atomicity, blocks alias listing, and restricts sub-
   const staffProfileBlock =
     rules.match(/match \/staff_profiles\/\{userId\} \{[\s\S]*?\n {4}\}/)?.[0] ?? "";
   assert.ok(
-    staffProfileBlock.includes("affectedKeys().hasOnly(['name', 'username', 'role', 'updatedAt'])"),
+    staffProfileBlock.includes(
+      "affectedKeys().hasOnly(['name', 'username', 'role', 'suspended', 'updatedAt'])",
+    ),
   );
   assert.ok(
     staffProfileBlock.includes(
@@ -139,9 +141,12 @@ test("scopes mosque staff, students, attendance, and teacher entry strictly by m
   assert.ok(
     rules.includes("isMosqueTeacher(mosqueId) && existing().recorded_by_uid == request.auth.uid"),
   );
+  assert.ok(rules.includes("function isStaffNotSuspended(uid)"));
+  assert.ok(rules.includes("function isActiveMosqueTeacher(mosqueId)"));
+  assert.ok(rules.includes("(!('suspended' in data) || data.suspended is bool)"));
   assert.ok(
     rules.includes(
-      "isMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId) && existing().recorded_by_uid == request.auth.uid",
+      "isActiveMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId) && existing().recorded_by_uid == request.auth.uid",
     ),
   );
   assert.ok(rules.includes("allow update: if false;"));
@@ -208,6 +213,10 @@ test("keeps firebase-blueprint.json multi-mosque collections aligned with firest
   ]) {
     assert.ok(Boolean(blueprint.entities[entity]), `missing blueprint entity ${entity}`);
   }
+  assert.ok("suspended" in blueprint.entities.StaffAccount.properties);
+  assert.ok("suspended" in blueprint.entities.StaffProfile.properties);
+  assert.ok(!blueprint.entities.StaffAccount.required.includes("suspended"));
+  assert.ok(!blueprint.entities.StaffProfile.required.includes("suspended"));
 });
 
 test("pure domain helpers enforce Firestore ID safety, mosque validation, and staff edit/delete hierarchy", () => {

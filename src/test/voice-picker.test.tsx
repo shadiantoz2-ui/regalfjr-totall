@@ -395,6 +395,7 @@ describe("VoiceNamePicker", () => {
 
     const editBtn = screen.getByRole("button", { name: "تعديل اسم محمد أحمد العتيبي" });
     expect(editBtn).toHaveClass("rounded-full");
+    expect(screen.queryByTitle("عدد أيام الحضور")).not.toBeInTheDocument();
 
     fireEvent.click(editBtn);
     const input = screen.getByLabelText("تعديل اسم الطالب الموجود قبل تسجيل الحضور");

@@ -10,6 +10,7 @@ import {
   type AssistantDbStats,
   type AssistantNoteItem,
 } from "../assistant-helpers";
+import { emailToLogin } from "../login";
 import type { StaffSessionUser } from "../types";
 import {
   assistantChatDocId,
@@ -239,6 +240,7 @@ export function buildRunQueryEndpoint(collectionPath: string): {
 export async function listFirestoreCollectionRest(
   idToken: string,
   collectionPath: string,
+  whereFilter?: Record<string, unknown>,
 ): Promise<(Record<string, unknown> & { id: string })[]> {
   const { url, collectionId } = buildRunQueryEndpoint(collectionPath);
   if (!collectionId) return [];
@@ -250,10 +252,14 @@ export async function listFirestoreCollectionRest(
   for (;;) {
     const structuredQuery: Record<string, unknown> = {
       from: [{ collectionId }],
-      orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
       limit: pageSize,
     };
-    if (lastDocName) {
+    if (whereFilter) {
+      structuredQuery["where"] = whereFilter;
+    } else {
+      structuredQuery["orderBy"] = [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }];
+    }
+    if (lastDocName && !whereFilter) {
       structuredQuery["startAt"] = {
         values: [{ referenceValue: lastDocName }],
         before: false,
@@ -281,7 +287,7 @@ export async function listFirestoreCollectionRest(
     for (const d of docs) {
       all.push(decodeFirestoreDoc(d));
     }
-    if (docs.length < pageSize) break;
+    if (whereFilter || docs.length < pageSize) break;
     const lastDoc = docs[docs.length - 1];
     if (!lastDoc?.name || lastDoc.name === lastDocName) break;
     lastDocName = lastDoc.name;
@@ -416,10 +422,20 @@ export async function listMosqueStudentsRest(
     .sort((a, b) => a.full_name.localeCompare(b.full_name, "ar"));
 }
 
+export interface RestAttendanceDoc {
+  id: string;
+  student_id: string;
+  attended_on: string;
+  created_at: string;
+  recorded_by_uid: string;
+  recorded_by_name: string;
+  recorded_by_email: string;
+}
+
 export async function listMosqueAttendanceRest(
   idToken: string,
   mosqueId: string,
-): Promise<Array<{ id: string; student_id: string; attended_on: string; created_at: string }>> {
+): Promise<RestAttendanceDoc[]> {
   const docs = await listFirestoreCollectionRest(
     idToken,
     `mosques/${encodeURIComponent(mosqueId)}/attendance`,
@@ -429,7 +445,67 @@ export async function listMosqueAttendanceRest(
     student_id: String(d["student_id"] ?? ""),
     attended_on: String(d["attended_on"] ?? ""),
     created_at: String(d["createdAt"] ?? new Date().toISOString()),
+    recorded_by_uid: String(d["recorded_by_uid"] ?? ""),
+    recorded_by_name: String(d["recorded_by_name"] ?? ""),
+    recorded_by_email: normalizeEmail(String(d["recorded_by_email"] ?? "")),
   }));
+}
+
+export interface RestStaffAccountDoc {
+  id: string;
+  uid: string;
+  name: string;
+  username: string;
+  email: string;
+  role: "admin" | "teacher";
+  isPrimaryAdmin: boolean;
+}
+
+function mapRestStaffAccountDoc(d: Record<string, unknown> & { id: string }): RestStaffAccountDoc {
+  const email = normalizeEmail(String(d["email"] ?? ""));
+  const rawUsername = String(d["username"] ?? "").trim();
+  const username = rawUsername || (email ? emailToLogin(email) : "");
+  const role: "admin" | "teacher" = d["role"] === "admin" ? "admin" : "teacher";
+  const isPrimaryAdmin = role === "admin" && d["isPrimaryAdmin"] === true;
+  return {
+    id: d.id,
+    uid: String(d["uid"] ?? ""),
+    name: String(d["name"] ?? "").trim() || username || "موظف",
+    username,
+    email,
+    role,
+    isPrimaryAdmin,
+  };
+}
+
+export async function listMosqueStaffAccountsRest(
+  idToken: string,
+  mosqueId: string,
+  includePrimaryAdmins = false,
+): Promise<RestStaffAccountDoc[]> {
+  const mosquePromise = listFirestoreCollectionRest(idToken, "staff_accounts", {
+    fieldFilter: {
+      field: { fieldPath: "mosqueId" },
+      op: "EQUAL",
+      value: { stringValue: mosqueId },
+    },
+  });
+  const primaryPromise = includePrimaryAdmins
+    ? listFirestoreCollectionRest(idToken, "staff_accounts", {
+        fieldFilter: {
+          field: { fieldPath: "isPrimaryAdmin" },
+          op: "EQUAL",
+          value: { booleanValue: true },
+        },
+      }).catch(() => [])
+    : Promise.resolve([]);
+
+  const [mosqueDocs, primaryDocs] = await Promise.all([mosquePromise, primaryPromise]);
+  const byId = new Map<string, RestStaffAccountDoc>();
+  for (const doc of [...primaryDocs, ...mosqueDocs]) {
+    byId.set(doc.id, mapRestStaffAccountDoc(doc));
+  }
+  return Array.from(byId.values());
 }
 
 // --- Assistant Chats & Notes (/assistant_chats/{userId}_{mosqueId}) ---

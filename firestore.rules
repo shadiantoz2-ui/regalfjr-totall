@@ -85,6 +85,14 @@ service cloud.firestore {
         && getStaffProfile(request.auth.uid).mosqueId == mosqueId;
     }
 
+    function isStaffNotSuspended(uid) {
+      return !('suspended' in getStaffProfile(uid)) || getStaffProfile(uid).suspended != true;
+    }
+
+    function isActiveMosqueTeacher(mosqueId) {
+      return isMosqueTeacher(mosqueId) && isStaffNotSuspended(request.auth.uid);
+    }
+
     function isMosqueStaff(mosqueId) {
       return isMosqueAdmin(mosqueId) || isMosqueTeacher(mosqueId);
     }
@@ -176,6 +184,7 @@ service cloud.firestore {
           'mosqueId',
           'uid',
           'status',
+          'suspended',
           'createdAt',
           'updatedAt',
           'createdByUid'
@@ -192,6 +201,7 @@ service cloud.firestore {
         )
         && data.uid is string && data.uid.size() <= 128
         && data.status in ['pending', 'active']
+        && (!('suspended' in data) || data.suspended is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128;
@@ -217,6 +227,7 @@ service cloud.firestore {
           'role',
           'isPrimaryAdmin',
           'mosqueId',
+          'suspended',
           'createdAt',
           'updatedAt'
         ])
@@ -230,6 +241,7 @@ service cloud.firestore {
           (data.isPrimaryAdmin == true && data.role == 'admin' && data.mosqueId == null)
           || (data.isPrimaryAdmin == false && data.mosqueId is string && isValidId(data.mosqueId))
         )
+        && (!('suspended' in data) || data.suspended is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -501,17 +513,20 @@ service cloud.firestore {
           && incoming().createdByUid == request.auth.uid
           && (
             isMosqueAdmin(mosqueId)
-            || (isMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId))
+            || (isActiveMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId))
           );
         allow update: if isValidId(mosqueId)
           && isValidId(studentId)
-          && isMosqueStaff(mosqueId)
           && isValidStudent(incoming(), mosqueId)
           && incoming().mosqueId == existing().mosqueId
           && incoming().createdAt == existing().createdAt
           && incoming().createdByUid == existing().createdByUid
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'normalized_name', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'normalized_name', 'updatedAt'])
+          && (
+            isMosqueAdmin(mosqueId)
+            || (isActiveMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId))
+          );
         allow delete: if isValidId(mosqueId) && isValidId(studentId) && isMosqueAdmin(mosqueId);
       }
 
@@ -530,14 +545,14 @@ service cloud.firestore {
           && studentExistsAfter(mosqueId, incoming().student_id)
           && (
             isMosqueAdmin(mosqueId)
-            || (isMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId))
+            || (isActiveMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId))
           );
         allow update: if false;
         allow delete: if isValidId(mosqueId)
           && isValidId(attendanceId)
           && (
             isMosqueAdmin(mosqueId)
-            || (isMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId) && existing().recorded_by_uid == request.auth.uid)
+            || (isActiveMosqueTeacher(mosqueId) && isTeacherEntryOpen(mosqueId) && existing().recorded_by_uid == request.auth.uid)
           );
       }
 
@@ -555,7 +570,7 @@ service cloud.firestore {
         allow create, update: if isValidId(mosqueId)
           && isValidId(docId)
           && docId == 'latest'
-          && isMosqueStaff(mosqueId)
+          && (isMosqueAdmin(mosqueId) || isActiveMosqueTeacher(mosqueId))
           && mosqueExistsAfter(mosqueId)
           && isValidPublicResults(incoming(), mosqueId)
           && incoming().updatedAt == request.time
@@ -611,6 +626,7 @@ service cloud.firestore {
             && incoming().role == 'admin'
             && incoming().isPrimaryAdmin == true
             && incoming().mosqueId == null
+            && (!('suspended' in incoming()) || incoming().suspended == false)
           )
         );
       allow update: if isValidId(accountId)
@@ -623,12 +639,12 @@ service cloud.firestore {
         && incoming().mosqueId == existing().mosqueId
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'role', 'status', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'role', 'status', 'suspended', 'updatedAt'])
         && (
           (
             isPrimaryAdmin()
-            && (!isPrimaryBootstrapAdmin(existing().uid) || (incoming().role == 'admin' && incoming().username == existing().username))
-            && (existing().isPrimaryAdmin == false || (existing().uid == request.auth.uid && incoming().role == 'admin' && incoming().username == existing().username))
+            && (!isPrimaryBootstrapAdmin(existing().uid) || (incoming().role == 'admin' && incoming().username == existing().username && (!('suspended' in incoming()) || incoming().suspended == false)))
+            && (existing().isPrimaryAdmin == false || (existing().uid == request.auth.uid && incoming().role == 'admin' && incoming().username == existing().username && (!('suspended' in incoming()) || incoming().suspended == false)))
           )
           || (
             existing().isPrimaryAdmin == false
@@ -689,6 +705,7 @@ service cloud.firestore {
             && incoming().role == 'admin'
             && incoming().isPrimaryAdmin == true
             && incoming().mosqueId == null
+            && (!('suspended' in incoming()) || incoming().suspended == false)
           )
         );
       allow update: if isValidId(userId)
@@ -700,12 +717,12 @@ service cloud.firestore {
         && incoming().isPrimaryAdmin == existing().isPrimaryAdmin
         && incoming().mosqueId == existing().mosqueId
         && incoming().updatedAt == request.time
-        && (!isPrimaryBootstrapAdmin(userId) || (incoming().role == 'admin' && incoming().username == existing().username))
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'role', 'updatedAt'])
+        && (!isPrimaryBootstrapAdmin(userId) || (incoming().role == 'admin' && incoming().username == existing().username && (!('suspended' in incoming()) || incoming().suspended == false)))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'role', 'suspended', 'updatedAt'])
         && (
           (
             isPrimaryAdmin()
-            && (existing().isPrimaryAdmin == false || (userId == request.auth.uid && incoming().role == 'admin' && incoming().username == existing().username))
+            && (existing().isPrimaryAdmin == false || (userId == request.auth.uid && incoming().role == 'admin' && incoming().username == existing().username && (!('suspended' in incoming()) || incoming().suspended == false)))
           )
           || (
             existing().isPrimaryAdmin == false

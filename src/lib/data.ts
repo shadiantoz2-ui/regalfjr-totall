@@ -40,6 +40,7 @@ import {
   recordStudentPastDatesFirestore,
   renameStudentFirestore,
   setMosqueSettingsFirestore,
+  syncPublicResultsFirestore,
   updateMosqueFirestore,
   updateStaffAccountFirestore,
   type DayRow,
@@ -151,7 +152,7 @@ export const publicMosquesQuery = () =>
   queryOptions({
     queryKey: ["mosques"],
     queryFn: (): Promise<PublicMosqueSummary[]> => listPublicMosquesFirestore(),
-    staleTime: 60_000,
+    staleTime: 180_000,
   });
 
 export async function getPublicMosqueMeta(mosqueId: string): Promise<PublicMosqueSummary> {
@@ -208,7 +209,7 @@ export const staffAccountsQuery = (mosqueIdOverride?: string | null) => {
       const targetId = requireClientMosqueId(mosqueId);
       return listStaffAccountsFirestore(targetId);
     },
-    staleTime: 60_000,
+    staleTime: 120_000,
   });
 };
 
@@ -260,7 +261,13 @@ export async function createStaffAccountApi(input: {
 
 export async function updateStaffAccountApi(
   id: string,
-  patch: { name?: string; username?: string; password?: string; role?: StaffRole },
+  patch: {
+    name?: string;
+    username?: string;
+    password?: string;
+    role?: StaffRole;
+    suspended?: boolean;
+  },
 ): Promise<StaffAccountView> {
   return updateStaffAccountFirestore(id, patch);
 }
@@ -277,9 +284,14 @@ export const studentsQuery = (mosqueIdOverride?: string | null) => {
       const targetId = requireClientMosqueId(mosqueId);
       return fetchStudentsFirestore(targetId);
     },
-    staleTime: 180_000,
+    staleTime: 300_000,
   });
 };
+
+export async function fetchFreshStudents(mosqueIdOverride?: string | null): Promise<Student[]> {
+  const mosqueId = requireClientMosqueId(mosqueIdOverride);
+  return fetchStudentsFirestore(mosqueId, { cacheFirst: false });
+}
 
 export const dayAttendanceQuery = (date: string, mosqueIdOverride?: string | null) => {
   const mosqueId = resolveClientMosqueId(mosqueIdOverride);
@@ -289,7 +301,7 @@ export const dayAttendanceQuery = (date: string, mosqueIdOverride?: string | nul
       const targetId = requireClientMosqueId(mosqueId);
       return fetchDayAttendanceFirestore(targetId, date);
     },
-    staleTime: 30_000,
+    staleTime: 45_000,
   });
 };
 
@@ -301,7 +313,7 @@ export const settingsQuery = (mosqueIdOverride?: string | null) => {
       const targetId = requireClientMosqueId(mosqueId);
       return fetchMosqueSettingsFirestore(targetId);
     },
-    staleTime: 60_000,
+    staleTime: 120_000,
   });
 };
 
@@ -324,6 +336,13 @@ export async function setResultsPublic(value: boolean) {
   await setMosqueSettingsFirestore(mosqueId, { results_public: value });
 }
 
+export async function syncPublicResultsNow(
+  mosqueIdOverride?: string | null,
+): Promise<{ count: number; updatedAt: string }> {
+  const mosqueId = requireClientMosqueId(mosqueIdOverride);
+  return syncPublicResultsFirestore(mosqueId);
+}
+
 export async function setTeacherEntryEnabledApi(value: boolean) {
   const mosqueId = requireClientMosqueId();
   await setMosqueSettingsFirestore(mosqueId, { teacher_entry_enabled: value });
@@ -331,13 +350,14 @@ export async function setTeacherEntryEnabledApi(value: boolean) {
 
 export async function addStudent(
   rawName: string,
+  qc?: QueryClient,
 ): Promise<
   | { status: "created"; student: Student }
   | { status: "duplicate"; existing: string; student: Student | null }
   | { status: "invalid" }
 > {
   const mosqueId = requireClientMosqueId();
-  return addStudentFirestore(mosqueId, rawName);
+  return addStudentFirestore(mosqueId, rawName, qc);
 }
 
 export async function addStudentAndRecordAttendance(
@@ -371,9 +391,13 @@ export const studentAttendanceQuery = (studentId: string, mosqueIdOverride?: str
   });
 };
 
-export async function renameStudent(id: string, rawName: string): Promise<RenameResult> {
+export async function renameStudent(
+  id: string,
+  rawName: string,
+  qc?: QueryClient,
+): Promise<RenameResult> {
   const mosqueId = requireClientMosqueId();
-  return renameStudentFirestore(mosqueId, id, rawName);
+  return renameStudentFirestore(mosqueId, id, rawName, qc);
 }
 
 export async function deleteStudent(id: string) {
@@ -417,10 +441,10 @@ export async function deleteAttendance(id: string, qc?: QueryClient) {
   const mosqueId = requireClientMosqueId();
   await deleteAttendanceFirestore(mosqueId, id, qc);
   if (qc) {
-    // attendance & my-day-recordings were already optimistically filtered inside deleteAttendanceFirestore
+    // attendance, my-day-recordings & student-attendance were already optimistically filtered inside deleteAttendanceFirestore
     void qc.invalidateQueries({ queryKey: ["attendance"], refetchType: "none" });
     void qc.invalidateQueries({ queryKey: ["my-day-recordings"], refetchType: "none" });
-    void qc.invalidateQueries({ queryKey: ["student-attendance"], refetchType: "inactive" });
+    void qc.invalidateQueries({ queryKey: ["student-attendance"], refetchType: "none" });
     void qc.invalidateQueries({ queryKey: ["public-results"], refetchType: "inactive" });
     void qc.invalidateQueries({ queryKey: ["platform-overview"], refetchType: "inactive" });
   }

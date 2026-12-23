@@ -13,6 +13,7 @@ import {
   Lock,
   LockOpen,
   Pencil,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   UserPlus,
@@ -50,6 +51,7 @@ import {
   setTeacherEntryEnabledApi,
   settingsQuery,
   staffAccountsQuery,
+  syncPublicResultsNow,
   teacherDayRecordingsQuery,
   updateStaffAccountApi,
 } from "@/lib/data";
@@ -118,6 +120,7 @@ function AdminPage() {
   const [busy, setBusy] = useState(false);
 
   const [toggling, setToggling] = useState(false);
+  const [syncingResults, setSyncingResults] = useState(false);
   const [togglingTeacherEntry, setTogglingTeacherEntry] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
@@ -161,6 +164,20 @@ function AdminPage() {
       toast.error("تعذّر التغيير");
     } finally {
       setToggling(false);
+    }
+  };
+
+  const syncResults = async () => {
+    if (!activeMosqueId) return;
+    setSyncingResults(true);
+    try {
+      const res = await syncPublicResultsNow(activeMosqueId);
+      await qc.invalidateQueries({ queryKey: ["public-results"] });
+      toast.success(`تمت مزامنة النتائج العامة (${res.count} طالب)`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "تعذّر مزامنة النتائج العامة");
+    } finally {
+      setSyncingResults(false);
     }
   };
 
@@ -353,6 +370,26 @@ function AdminPage() {
     }
   };
 
+  const toggleStaffSuspension = async (t: StaffAccountView) => {
+    setUpdatingId(t.id);
+    try {
+      await updateStaffAccountApi(t.id, { suspended: !t.suspended });
+      toast.success(
+        t.suspended
+          ? `تم تفعيل حساب المعلم ${t.name}`
+          : `تم إيقاف حساب المعلم ${t.name} عن تسجيل الحضور`,
+      );
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["staff-accounts"] }),
+        qc.invalidateQueries({ queryKey: ["platform-overview"] }),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "تعذّر تحديث حالة الحساب");
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
   const removeAccount = async (account: StaffAccountView) => {
     setUpdatingId(account.id);
     try {
@@ -483,11 +520,27 @@ function AdminPage() {
                 </Button>
               </div>
             </div>
-            <div className="mt-4 flex justify-end border-t border-border/60 pt-3">
+            <div className="mt-4 flex flex-col gap-3 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button
+                  type="button"
+                  variant="glass"
+                  size="sm"
+                  disabled={settings.isLoading || syncingResults}
+                  onClick={() => void syncResults()}
+                  className="rounded-xl border-primary/35 font-semibold text-primary hover:bg-primary/10"
+                >
+                  <RefreshCw className={cn("size-4", syncingResults && "animate-spin")} />
+                  {syncingResults ? "جاري المزامنة..." : "مزامنة النتائج"}
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  تُحدَّث النتائج العامة عند الضغط على المزامنة لتقليل استهلاك قاعدة البيانات
+                </span>
+              </div>
               <Link
                 to="/mosque/$mosqueId"
                 params={{ mosqueId: activeMosqueId }}
-                className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary"
+                className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground hover:text-primary"
               >
                 <ExternalLink className="size-3.5" /> معاينة صفحة النتائج الخارجية لهذا المسجد
               </Link>
@@ -729,6 +782,11 @@ function AdminPage() {
                           >
                             {t.firebaseLinked ? "مفعّل" : "قيد الإعداد"}
                           </span>
+                          {t.suspended && (
+                            <span className="rounded-md bg-destructive/15 px-2 py-0.5 text-[11px] font-medium text-destructive">
+                              موقوف عن الحضور
+                            </span>
+                          )}
                         </div>
                         <p className="truncate text-xs text-muted-foreground" dir="ltr">
                           {t.username}
@@ -749,6 +807,22 @@ function AdminPage() {
                       onClick={() => openEditDialog(t)}
                     >
                       <Pencil className="size-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      disabled={updatingId === t.id}
+                      aria-label={t.suspended ? `تفعيل حساب ${t.name}` : `إيقاف حساب ${t.name}`}
+                      title={
+                        t.suspended ? "تفعيل حساب المعلم" : "إيقاف حساب المعلم عن تسجيل الحضور"
+                      }
+                      className={cn(
+                        "text-muted-foreground hover:text-destructive",
+                        t.suspended && "text-destructive",
+                      )}
+                      onClick={() => void toggleStaffSuspension(t)}
+                    >
+                      {t.suspended ? <LockOpen className="size-4" /> : <Lock className="size-4" />}
                     </Button>
                     {isPrimaryAdmin && (
                       <Button

@@ -20,6 +20,7 @@ import {
   usernameDocKey,
   validateStaffAccountInput,
 } from "./domain";
+import { clearCallerProfileCache, primeCallerProfileCache } from "./session-cache";
 
 export type ResolvedStaffSession =
   | {
@@ -274,6 +275,15 @@ export async function registerInitialAdmin(input: {
     });
     await batch.commit();
     cachedBootstrapInitialized = true;
+    primeCallerProfileCache({
+      uid: cred.user.uid,
+      email: validated.email,
+      name: validated.name,
+      username: validated.username,
+      role: "admin",
+      isPrimaryAdmin: true,
+      mosqueId: null,
+    });
   } catch (err) {
     await cred.user.delete().catch(() => {});
     await firebaseSignOut(auth).catch(() => {});
@@ -363,6 +373,7 @@ export async function createManagedStaffAuthUser(input: {
 
 export async function signOutFirebase(): Promise<void> {
   clearAuthSessionMetaCache();
+  clearCallerProfileCache();
   await firebaseSignOut(auth);
 }
 
@@ -418,6 +429,16 @@ export async function resolveAndSyncStaffSession(
   }
 
   const mosqueMeta = await fetchMosqueMetaForSession(parsed.mosqueId);
+
+  primeCallerProfileCache({
+    uid: user.uid,
+    email,
+    name: parsed.name,
+    username: parsed.username,
+    role: parsed.role,
+    isPrimaryAdmin: parsed.isPrimaryAdmin,
+    mosqueId: parsed.isPrimaryAdmin ? null : parsed.mosqueId,
+  });
 
   return {
     status: "authorized",

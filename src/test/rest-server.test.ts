@@ -3,6 +3,7 @@ import {
   buildRunQueryEndpoint,
   listFirestoreCollectionRest,
   listMosqueAttendanceRest,
+  listMosqueStaffAccountsRest,
   listMosqueStudentsRest,
 } from "@/lib/firebase/rest.server";
 
@@ -90,7 +91,93 @@ describe("Firestore REST :runQuery helpers", () => {
         student_id: "s2",
         attended_on: "2026-12-04",
         created_at: "2026-12-04T05:00:00.000Z",
+        recorded_by_uid: "",
+        recorded_by_name: "",
+        recorded_by_email: "",
       },
+    ]);
+  });
+
+  it("lists mosque staff accounts scoped by mosqueId and optionally includes primary admins", async () => {
+    const fetchMock = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        structuredQuery?: {
+          where?: {
+            fieldFilter?: {
+              field?: { fieldPath?: string };
+              value?: { stringValue?: string; booleanValue?: boolean };
+            };
+          };
+        };
+      };
+      const fieldPath = body.structuredQuery?.where?.fieldFilter?.field?.fieldPath;
+      if (fieldPath === "mosqueId") {
+        expect(body.structuredQuery?.where?.fieldFilter?.value?.stringValue).toBe("m1");
+        return new Response(
+          JSON.stringify([
+            {
+              document: {
+                name: "projects/p/databases/d/documents/staff_accounts/t1",
+                fields: {
+                  uid: { stringValue: "uid-t1" },
+                  name: { stringValue: "أبو عمر" },
+                  username: { stringValue: "abuomar" },
+                  email: { stringValue: "abuomar@rijal-alfajr.app" },
+                  role: { stringValue: "teacher" },
+                  isPrimaryAdmin: { booleanValue: false },
+                },
+              },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (fieldPath === "isPrimaryAdmin") {
+        expect(body.structuredQuery?.where?.fieldFilter?.value?.booleanValue).toBe(true);
+        return new Response(
+          JSON.stringify([
+            {
+              document: {
+                name: "projects/p/databases/d/documents/staff_accounts/p1",
+                fields: {
+                  uid: { stringValue: "uid-p1" },
+                  name: { stringValue: "المدير العام" },
+                  email: { stringValue: "super@rijal-alfajr.app" },
+                  role: { stringValue: "admin" },
+                  isPrimaryAdmin: { booleanValue: true },
+                },
+              },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected query fieldPath: ${String(fieldPath)}`);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const subAdminView = await listMosqueStaffAccountsRest("t", "m1", false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(subAdminView).toEqual([
+      {
+        id: "t1",
+        uid: "uid-t1",
+        name: "أبو عمر",
+        username: "abuomar",
+        email: "abuomar@rijal-alfajr.app",
+        role: "teacher",
+        isPrimaryAdmin: false,
+      },
+    ]);
+
+    fetchMock.mockClear();
+    const primaryAdminView = await listMosqueStaffAccountsRest("t", "m1", true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(primaryAdminView).toHaveLength(2);
+    expect(primaryAdminView.map((s) => [s.id, s.username, s.isPrimaryAdmin])).toEqual([
+      ["p1", "super", true],
+      ["t1", "abuomar", false],
     ]);
   });
 

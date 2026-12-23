@@ -41,6 +41,7 @@ export const Route = createFileRoute("/_authenticated/checkin")({
       void context.queryClient.prefetchQuery(dayAttendanceQuery(localDateKey(), mId));
     } else {
       void context.queryClient.prefetchQuery(teacherEntryQuery(mId));
+      void context.queryClient.prefetchQuery(myDayRecordingsQuery(localDateKey(), mId));
     }
     void context.queryClient.prefetchQuery(studentsQuery(mId));
   },
@@ -171,7 +172,7 @@ function CheckIn() {
               }}
               onRenameStudent={async (student, nextName) => {
                 try {
-                  const res = await renameStudent(student.id, nextName);
+                  const res = await renameStudent(student.id, nextName, qc);
                   if (res.status !== "renamed") return res;
                   const updatedName = cleanDisplayName(nextName);
                   const updatedStudent: Student = { ...student, full_name: updatedName };
